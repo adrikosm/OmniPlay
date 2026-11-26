@@ -252,12 +252,19 @@
         }()
 
         public func pause() async {
-            guard let library, library.phase == .running, library.status == .running else { return }
-            library.request(.pause)
-            // The engine stops at its next periodic tick, about 50 ms away, after writing the frame it shows.
-            let deadline = ContinuousClock.now + .seconds(2)
-            while library.status != .paused, library.phase == .running, ContinuousClock.now < deadline {
-                try? await Task.sleep(for: .milliseconds(20))
+            guard let library, library.phase == .running else {
+                if !stopping {
+                    host?.showFrozenFrame(nil)
+                }
+                return
+            }
+            if library.status == .running {
+                library.request(.pause)
+                // The engine stops at its next periodic tick, about 50 ms away, after writing the frame it shows.
+                let deadline = ContinuousClock.now + .seconds(2)
+                while library.status != .paused, library.phase == .running, ContinuousClock.now < deadline {
+                    try? await Task.sleep(for: .milliseconds(20))
+                }
             }
             // `stop` may have run while this waited; it already took the frozen frame down.
             guard !stopping else { return }

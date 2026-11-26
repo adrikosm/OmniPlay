@@ -91,17 +91,33 @@ extension AppModel {
         let staging = paths.tier(.overrides, for: game.id).appending(path: ".staging-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
         let engine = game.engine
-        let gameHasWWW = detectedOriginal(for: game.id)
+        let original = detectedOriginal(for: game.id)
+        let gameHasWWW = original
             .map { FileManager.default.fileExists(atPath: $0.appending(path: "www").path(percentEncoded: false)) } ?? false
+        let gameSubfolders: Set<String> = {
+            guard engine == .renpy, let gameDir = original?.appending(path: "game", directoryHint: .isDirectory),
+                  let entries = try? FileManager.default.contentsOfDirectory(at: gameDir, includingPropertiesForKeys: [.isDirectoryKey])
+            else { return [] }
+            return Set(entries.compactMap { url -> String? in
+                guard !url.lastPathComponent.hasPrefix("."),
+                      (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return nil }
+                return url.lastPathComponent.lowercased()
+            })
+        }()
         let isDirectory = (try? source.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
         let ext = source.pathExtension.lowercased()
         do {
             try await Task.detached {
+                let kind = isDirectory ? nil : try? ContainerSniffer.identify(source)
                 if isDirectory {
                     var bytes: Int64 = 0
                     try LazyDirectoryWalker.walk(root: source, skipHidden: false) { bytes += $0.fileSize; return .continue }
                     try StorageBudget.require(.forCopy(bytes: bytes), at: staging)
                     try FileManager.default.copyItem(at: source, to: staging.appending(path: source.lastPathComponent))
+                } else if kind == .rar4 || kind == .rar5 || ext == "rar" {
+                    let extractor = RarExtractor()
+                    try StorageBudget.require(.forArchive(uncompressedSizeHint: extractor.preflight(source).declaredBytes), at: staging)
+                    _ = try extractor.extract(source, to: staging)
                 } else if ["zip", "7z", "tar", "gz", "tgz", "xz", "bz2"].contains(ext) {
                     let extractor = LibArchiveExtractor()
                     try StorageBudget.require(.forArchive(uncompressedSizeHint: extractor.preflight(source).declaredBytes), at: staging)
@@ -118,7 +134,7 @@ extension AppModel {
                 }
                 // The import's own audit: a symbolic link (a picked folder can hold one) would be served from outside the game.
                 _ = try PostExtractionAudit.run(root: staging, totals: RunningTotals(), sourceBytes: nil)
-                try ModValidator.normalise(staging, engine: engine, gameHasWWW: gameHasWWW)
+                try ModValidator.normalise(staging, engine: engine, gameHasWWW: gameHasWWW, gameSubfolders: gameSubfolders)
             }.value
         } catch let v as SafetyViolation {
             try? FileManager.default.removeItem(at: staging)
@@ -210,12 +226,17 @@ extension AppModel {
     /// packs are indexed at launch; one installed since is indexed here, so the browser shows it before the game runs.
     func gameFileResolver(for id: GameID) async -> OverlayResolver? {
         guard let descriptor = Self.snapshot(for: id, paths: paths)?.report.descriptor.withID(id) else { return nil }
-        let layers = LayerSetBuilder.forGame(descriptor, paths: paths, enabledOverlays: modSublayers(for: id) + translationSublayers(for: id))
+        let layers = LayerSetBuilder.forGame(
+            descriptor,
+            paths: paths,
+            enabledOverlays: modSublayers(for: id) + translationSublayers(for: id)
+        )
         let indexURL = paths.game(id).appending(path: "index.sqlite")
         return await Task.detached { () -> OverlayResolver? in
             guard FileManager.default.fileExists(atPath: indexURL.path(percentEncoded: false)),
                   let index = try? PathIndex.open(at: indexURL) else { return nil }
-            for layer in layers where layer.tier == .overrides && layer.name != "overrides/host" && (try? index.count(layer: layer.name)) == 0 {
+            for layer in layers
+                where layer.tier == .overrides && layer.name != "overrides/host" && (try? index.count(layer: layer.name)) == 0 {
                 try? index.rebuild(layer: layer.name, root: layer.root)
             }
             return OverlayResolver(layers: layers, index: index)
