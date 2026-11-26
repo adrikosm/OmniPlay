@@ -7,9 +7,9 @@ through EasyRPG), Ren'Py, plain HTML5 titles, ScummVM, Godot, KiriKiri and Tyran
 availability is still being implemented. Unity/Unite is best-effort coverage. Saves, controls, mods and diagnostics stay owned by the host. It runs what it can
 identify and explains what it cannot; it does not claim universal compatibility.
 
-**Status:** pre-alpha. The web slice has simulator acceptance, RGSS integration is in progress, and the
-three Ren'Py engines (8.5.3, 8.3.7, 7.8.7) play imported games on the simulator. Other required native
-runtimes are not yet available. Physical-device compatibility remains unverified.
+**Status:** personal-use sideloaded build. Bundled runtimes cover RPG Maker (MV/MZ, XP/VX/VX Ace via mkxp-z,
+2000/2003 via EasyRPG), Ren'Py (8.5.3, 8.3.7, 7.8.7), Godot (4.7, 4.4, 3.6), ScummVM, KiriKiri, TyranoBuilder
+and plain HTML5.
 
 ## Requirements
 
