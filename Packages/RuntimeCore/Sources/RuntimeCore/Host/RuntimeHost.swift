@@ -266,16 +266,16 @@ public protocol RuntimeHost: AnyObject, Sendable {
             engineWindow?.isHidden = true
             engineWindow = nil
             pin(overlayView, into: view)
+            view.window?.makeKey()
         }
 
-        /// Shows a frozen frame and hides the engine's window, so the host's sheets are visible and touchable
-        /// while the engine thread is suspended. `nil` shows black, which is still better than a live picture
-        /// the player cannot reach past.
+        /// Hides the engine's window behind `image` (black when nil) so the host's sheets are reachable.
         public func showFrozenFrame(_ image: CGImage?) {
             frozenFrameView.image = image.map { UIImage(cgImage: $0) }
             frozenFrameView.isHidden = false
             pin(overlayView, into: view)
             engineWindow?.isHidden = true
+            view.window?.makeKey()
         }
 
         public func hideFrozenFrame() {
@@ -284,6 +284,7 @@ public protocol RuntimeHost: AnyObject, Sendable {
             frozenFrameView.image = nil
             if let engineWindow {
                 engineWindow.isHidden = false
+                engineWindow.makeKey()
                 fit(engineWindow)
                 pin(overlayView, into: engineWindow)
             }

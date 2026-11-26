@@ -87,16 +87,26 @@ public enum ModValidator {
     }
 
     /// Moves a mod's files so they line up with the game's root: a mod zipped with a single top folder is unwrapped;
-    /// Ren'Py scripts at the mod's root go under `game/`; MV's `www/` is dropped when the game's root has none, and
-    /// added when the game keeps everything under it (a desktop deployment) and the mod does not.
-    public static func normalise(_ root: URL, engine: EngineFamily, gameHasWWW: Bool) throws {
+    /// Ren'Py scripts or subfolders matching the game's own `game/` tree go under `game/`; MV's `www/` is dropped when
+    /// the game's root has none, and added when the game keeps everything under it (a desktop deployment) and the mod does not.
+    public static func normalise(_ root: URL, engine: EngineFamily, gameHasWWW: Bool, gameSubfolders: Set<String> = []) throws {
         let fm = FileManager.default
         func children(_ url: URL) -> [URL] {
             ((try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)) ?? []).filter { !$0.lastPathComponent.hasPrefix(".") }
         }
         func isDirectory(_ url: URL) -> Bool { (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
-        /// Moves a folder's contents into `destination`, merging folders that are already there. Two files with one
-        /// name refuse the mod: nothing is skipped and then deleted with its folder.
+        func hasRenpyScript(under url: URL) -> Bool {
+            let exts: Set = ["rpy", "rpyc", "rpa", "rpym"]
+            let enumerator = fm.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey])
+            while let item = enumerator?.nextObject() as? URL {
+                if exts.contains(item.pathExtension.lowercased()) {
+                    return true
+                }
+            }
+            return false
+        }
+        // Moves a folder's contents into `destination`, merging folders that are already there. Two files with one
+        // name refuse the mod: nothing is skipped and then deleted with its folder.
         func merge(_ folder: URL, into destination: URL) throws {
             for item in children(folder) {
                 let target = destination.appending(path: item.lastPathComponent)
@@ -110,7 +120,7 @@ public enum ModValidator {
             }
             try fm.removeItem(at: folder)
         }
-        /// A wrapper is renamed out of the way first, so a child with the wrapper's own name (`MyMod/MyMod/`) can land.
+        // A wrapper is renamed out of the way first, so a child with the wrapper's own name (`MyMod/MyMod/`) can land.
         func hoist(_ folder: URL) throws {
             let aside = root.appending(path: ".unwrap-\(UUID().uuidString)", directoryHint: .isDirectory)
             try fm.moveItem(at: folder, to: aside)
@@ -122,8 +132,9 @@ public enum ModValidator {
         ]
         for _ in 0 ..< 8 {
             let top = children(root)
-            guard top.count == 1, let only = top.first, isDirectory(only), !gameFolders.contains(only.lastPathComponent.lowercased())
-            else { break }
+            guard top.count == 1, let only = top.first, isDirectory(only) else { break }
+            let name = only.lastPathComponent.lowercased()
+            guard !gameFolders.contains(name), !(engine == .renpy && gameSubfolders.contains(name)) else { break }
             try hoist(only)
         }
         if engine == .rpgMakerMV || engine == .rpgMakerMZ {
@@ -140,14 +151,17 @@ public enum ModValidator {
             }
         }
         if engine == .renpy, !fm.fileExists(atPath: root.appending(path: "game").path(percentEncoded: false)) {
-            // Scripts, or a `tl/` translation folder, zipped to be dropped into `game/`.
-            let scripts = children(root).filter {
-                ["rpy", "rpyc", "rpa", "rpym"].contains($0.pathExtension.lowercased()) || $0.lastPathComponent.lowercased() == "tl"
-            }
-            if !scripts.isEmpty {
+            // Scripts, a `tl/` translation folder, or a folder mirroring one inside the game's `game/` (e.g. `extras/`).
+            let top = children(root)
+            let belongsInGame = top.contains {
+                ["rpy", "rpyc", "rpa", "rpym"].contains($0.pathExtension.lowercased())
+                    || $0.lastPathComponent.lowercased() == "tl"
+                    || (isDirectory($0) && gameSubfolders.contains($0.lastPathComponent.lowercased()))
+            } || hasRenpyScript(under: root)
+            if belongsInGame {
                 let game = root.appending(path: "game", directoryHint: .isDirectory)
                 try fm.createDirectory(at: game, withIntermediateDirectories: true)
-                for item in children(root) where item.lastPathComponent != "game" {
+                for item in top where item.lastPathComponent != "game" {
                     try fm.moveItem(at: item, to: game.appending(path: item.lastPathComponent))
                 }
             }

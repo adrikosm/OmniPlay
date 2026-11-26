@@ -36,9 +36,12 @@ enum GameRelease {
     /// `define config.<key> = "…"` from a loose `game/options.rpy`, read up to 256 KB.
     static func renpyDefine(_ key: String, root: URL) -> String? {
         guard let text = head(root.appending(path: "game/options.rpy"), max: 256 << 10),
-              let pattern = try? Regex(#"define\s+config\.\#(key)\s*=\s*_?\(?\s*u?(["'])([^\n]+?)\1"#),
-              let match = text.firstMatch(of: pattern), let value = match.output[2].substring else { return nil }
-        return String(value)
+              let pattern = try? Regex(#"define\s+config\.\#(key)\s*=\s*_?\(?\s*u?(?:"((?:[^"\\\r\n]|\\.)*)"|'((?:[^'\\\r\n]|\\.)*)')"#)
+                  .matchingSemantics(.unicodeScalar),
+              let match = text.firstMatch(of: pattern),
+              let value = (match.output[1].substring ?? match.output[2].substring) else { return nil }
+        let cleaned = String(value).trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? nil : cleaned
     }
 
     /// The release's own version, best source first: Ren'Py's `config.version`, an NW.js `package.json` version that is

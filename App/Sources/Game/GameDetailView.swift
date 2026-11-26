@@ -228,7 +228,10 @@ struct GameDetailView: View {
                         .confirmationDialog("Relaunch OmniPlay?", isPresented: $confirmRelaunch, titleVisibility: .visible) {
                             Button("Save & Relaunch") { Task { await model.relaunch(opening: game.id) } }
                         } message: {
-                            Text("Any running game is stopped and its saves flushed. OmniPlay closes and reopens on this game.")
+                            Text(
+                                "Any running game is stopped and its saves flushed. "
+                                    + "OmniPlay closes so you can reopen it straight onto this game."
+                            )
                         }
                 } else {
                     Button { play() } label: { Label(playTitle, systemImage: "play.fill") }

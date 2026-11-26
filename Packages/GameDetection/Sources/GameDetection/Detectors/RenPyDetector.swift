@@ -4,7 +4,7 @@ import GameCore
 /// Ren'Py: `lib/` folder names are an exact Python-generation oracle; vc_version.py / __init__.py give the version.
 public struct RenPyDetector: Detector {
     public let id = DetectorID.renpy
-    public let version = 1
+    public let version = 2
     public init() {}
 
     public func probe(_ ctx: ScanContext, facts: StructureFacts) throws -> DetectorReport {
@@ -94,11 +94,43 @@ public struct RenPyDetector: Detector {
         if ctx.entry("game/live2d")?.isDir == true || !ctx.glob("game/*.model3.json", limit: 1).isEmpty {
             r.partial.warnings.append(.live2dRequiresLicensedCore)
         }
+        Self.checkArchives(ctx, id: id, into: &r)
         r.partial.version = version
         r.partial.generation = generation
         r.partial.saveFamily = .renpySave
         r.partial.entryPoint = "game"
         return r
+    }
+
+    /// Standard Ren'Py reads RPA-1.0 (zlib), RPA-2.0, RPA-3.0 and RPA-3.2. Custom archive formats (such as RPA-4.0
+    /// paired with desktop-only native extensions in `renpy/`) require the game's own modified desktop engine.
+    static func checkArchives(_ ctx: ScanContext, id: DetectorID, into r: inout DetectorReport) {
+        for ext in ctx.glob("renpy/*.pyd", limit: 4) + ctx.glob("renpy/*.so", limit: 4) {
+            r.add(id, .present(path: ext.realRel), 0.95, .fileName, "\(ext.realRel) is a desktop-only native Python extension")
+        }
+        for rpa in ctx.glob("game/*.rpa", limit: 16) {
+            guard let header = ctx.header(rpa.realRel, bytes: 8), header.count >= 2 else { continue }
+            let isStandard = header.starts(with: "RPA-3.0 ".utf8)
+                || header.starts(with: "RPA-3.2 ".utf8)
+                || header.starts(with: "RPA-2.0 ".utf8)
+                || (header[header.startIndex] == 0x78 && header[header.startIndex + 1] == 0x9C)
+            guard !isStandard else { continue }
+            let printable = header.allSatisfy { $0 >= 0x20 && $0 < 0x7F }
+            let format = printable
+                ? (String(bytes: header, encoding: .ascii)?.trimmingCharacters(in: .whitespaces) ?? "custom format")
+                : "custom format"
+            r.add(
+                id,
+                .magic(path: rpa.realRel, bytes: format),
+                0.97,
+                .fileMagic,
+                "\(rpa.realRel) uses unsupported archive format \(format)"
+            )
+            if r.unsupported == nil {
+                r.unsupported = "This Ren'Py game packs its files in a custom archive format (\(format)) "
+                    + "that requires its modified desktop engine and cannot run on iPhone."
+            }
+        }
     }
 
     static func pythonName(_ g: EngineGeneration) -> String { g == .renpyPy27 ? "Python 2.7" : g == .renpyPy39 ? "Python 3.9" :
@@ -118,10 +150,20 @@ public struct RenPyDetector: Detector {
     /// the launcher a distribution names after the build; nil leaves the folder name.
     static func title(_ ctx: ScanContext) -> String? {
         if let options = ctx.text("game/options.rpy", max: 256 << 10),
-           // Closed by the quote that opened it: "Ren'Py Tutorial Game" keeps its apostrophe.
-           let m = options.firstMatch(of: /define\s+config\.name\s*=\s*_?\(?\s*u?(["'])([^\n]+?)\1/) {
-            return String(m.2)
-        } else if let launcher = ctx.glob("*.py", limit: 4).map(\.realRel)
+           // Unicode-scalar matching: in grapheme semantics `\r\n` is one cluster != `\n`, so an empty `""` on CRLF
+           // files swallowed lines across options.rpy up to the next quote.
+           let m = options.firstMatch(
+               of: /define\s+config\.name\s*=\s*_?\(?\s*u?(?:"((?:[^"\\\r\n]|\\.)*)"|'((?:[^'\\\r\n]|\\.)*)')/
+                   .matchingSemantics(.unicodeScalar)
+           ) {
+            let raw = (m.1 ?? m.2).map(String.init) ?? ""
+            let cleaned = raw.replacingOccurrences(of: #"\""#, with: "\"").replacingOccurrences(of: #"\'"#, with: "'")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleaned.isEmpty {
+                return cleaned
+            }
+        }
+        if let launcher = ctx.glob("*.py", limit: 4).map(\.realRel)
             .first(where: { !$0.contains("/") && $0.lowercased() != "renpy.py" }) {
             // A distribution names its launchers after the build (ButterflySoup.py/.exe/.sh); a compiled-only game is
             // better called that than by its folder or a README beside it.

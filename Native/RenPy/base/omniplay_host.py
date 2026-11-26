@@ -127,7 +127,7 @@ def start_session():
     if state is not None:
         state.forget_frozen()
 
-    start_write_layer(_session.get("basedir"), _session.get("writedir"))
+    start_write_layer(_session.get("basedir"), _session.get("writedir"), _session.get("overlays"))
 
     # The host script lives in a writable folder, because Ren'Py writes the compiled .rpyc beside it.
     hostdir = _session.get("hostdir")
@@ -207,6 +207,9 @@ def mirror_scripts(mirror, dirs):
     """
     wanted = {}
     claimed = set()
+    compiled_to_sources = {}
+    for source_ext, comp_ext in SCRIPT_SOURCES:
+        compiled_to_sources.setdefault(comp_ext, []).append(source_ext)
     for dn in dirs:
         if not os.path.isdir(dn):
             continue
@@ -216,13 +219,26 @@ def mirror_scripts(mirror, dirs):
             claimed.add(source)
             if not os.path.exists(os.path.join(dn, compiled)):
                 wanted[source] = (os.path.join(dn, source), compiled)
+        # A compiled script in an earlier layer (a mod's .rpyc) must not be shadowed by a later layer's loose .rpy.
+        for here, subdirs, files in os.walk(dn):
+            subdirs[:] = [d for d in subdirs if not d.startswith(".")]
+            at = os.path.relpath(here, dn)
+            at = "" if at == "." else at + "/"
+            for name in files:
+                for comp_ext, source_exts in compiled_to_sources.items():
+                    if name.endswith(comp_ext):
+                        stem = at + name[: -len(comp_ext)]
+                        for source_ext in source_exts:
+                            claimed.add(stem + source_ext)
+                        break
 
     keep = set()
     for source in sorted(wanted):
         target, compiled = wanted[source]
         link = os.path.join(mirror, source)
         try:
-            if not (os.path.islink(link) and os.readlink(link) == target):
+            relinked = not (os.path.islink(link) and os.readlink(link) == target)
+            if relinked:
                 folder = os.path.dirname(link)
                 if not os.path.isdir(folder):
                     os.makedirs(folder)
@@ -233,7 +249,7 @@ def mirror_scripts(mirror, dirs):
             # the search path, and Ren'Py would load both ("given a default a second time"). An empty file claims the
             # name first; Ren'Py reads no digest from it, so it compiles the source and writes over it.
             placeholder = os.path.join(mirror, compiled)
-            if not os.path.exists(placeholder):
+            if relinked or not os.path.exists(placeholder):
                 open(placeholder, "wb").close()
         except OSError:
             continue
@@ -326,14 +342,16 @@ def elide_filename(fn):
 _write_base = None
 _write_root = None
 _write_removed = set()
+_overlays = []
 _orig = {}
 _os_makedirs = None
 
 
-def start_write_layer(base, write):
-    global _write_base, _write_root, _write_removed
+def start_write_layer(base, write, overlays=None):
+    global _write_base, _write_root, _write_removed, _overlays
     _write_base = os.path.join(os.path.abspath(base), "") if base and write else None
     _write_root = write if _write_base else None
+    _overlays = list(overlays) if (_write_base and overlays) else []
     _write_removed = set()
     if _write_root:
         if not os.path.isdir(_write_root):
@@ -343,6 +361,23 @@ def start_write_layer(base, write):
                 _write_removed = set(json.load(f))
         except Exception:
             pass
+
+
+def _overlay_path(rel):
+    """First matching mod/overlay path for a game-relative path under game/, else None."""
+    if not _overlays:
+        return None
+    if rel == "game":
+        sub = ""
+    elif rel.startswith("game/"):
+        sub = rel[5:]
+    else:
+        return None
+    for folder in _overlays:
+        candidate = os.path.join(folder, sub) if sub else folder
+        if _orig["exists"](candidate):
+            return candidate
+    return None
 
 
 def _rel(path):
@@ -400,6 +435,9 @@ def _layer_open(path, mode="r", *args, **kwargs):
         return opener(target, mode, *args, **kwargs)
     if rel in _write_removed:
         raise _missing(path)
+    over = _overlay_path(rel)
+    if over is not None:
+        return opener(over, mode, *args, **kwargs)
     return opener(path, mode, *args, **kwargs)
 
 
@@ -410,6 +448,9 @@ def _layer_stat(path, *args, **kwargs):
             return _orig["stat"](_written(rel), *args, **kwargs)
         if rel in _write_removed:
             raise _missing(path)
+        over = _overlay_path(rel)
+        if over is not None:
+            return _orig["stat"](over, *args, **kwargs)
     return _orig["stat"](path, *args, **kwargs)
 
 
@@ -419,7 +460,12 @@ def _layer_listdir(path="."):
         return _orig["listdir"](path)
     names = set()
     found = False
-    for folder in (path, _written(rel)):
+    folders = [path, _written(rel)]
+    if _overlays and (rel == "game" or rel.startswith("game/")):
+        sub = "" if rel == "game" else rel[5:]
+        for folder in _overlays:
+            folders.append(os.path.join(folder, sub) if sub else folder)
+    for folder in folders:
         if os.path.isdir(folder):
             found = True
             names.update(_orig["listdir"](folder))
@@ -498,7 +544,11 @@ def alternate_base(basedir, always=False):
     After a game ends, the engine waits here for the host's next one.
     """
     global _parking
+    import renpy
     import renpy.main
+
+    # Clear any renderer-skip flag left by run_game after an early boot error so the next game creates its display.
+    renpy.session.pop("_keep_renderer", None)
 
     # The loop calls renpy.main.main through the module, so wrapping it here covers every game.
     global _main
@@ -572,7 +622,9 @@ def run_game():
 
             traceback.print_exc()
         _parking = True
-    renpy.session["_keep_renderer"] = False
+    # reload_all calls renpy.display.draw.quit() whenever _keep_renderer is false; a game that fails before creating
+    # a renderer leaves draw as None and would crash reload_all and spend the engine.
+    renpy.session["_keep_renderer"] = getattr(renpy.display, "draw", None) is None
     raise renpy.game.UtterRestartException()
 
 

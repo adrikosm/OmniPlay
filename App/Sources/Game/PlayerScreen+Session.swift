@@ -319,11 +319,12 @@ extension PlayerScreen {
         await model.pause()
         // Left while the engine was pausing: no menu or frozen frame over a screen that is going away.
         guard !leaving else { return }
+        // Never present the menu behind a native engine's window (e.g. if paused while booting or stalled).
+        if host.engineWindow?.isHidden == false {
+            host.showFrozenFrame(nil)
+        }
         let engine = Self.ms(since: start)
-        // The menu brings its own entrance; the system slide would fight it.
         withTransaction(\.disablesAnimations, true) { menuShown = true }
-        // The menu opens at once; the game's frame, blurred once off the main thread, fades in behind it.
-        // The backdrop is blurred down to 480 pixels anyway, so the snapshot is taken that small.
         let frame = host.frozenFrameView.isHidden
             ? await model.coordinator?.captureScreen(width: 480 / (host.view.window?.screen.scale ?? 3))
             : host.frozenFrameView.image?.cgImage
@@ -356,6 +357,9 @@ extension PlayerScreen {
         guard !leaving else { return }
         pausedFrame = nil
         await model.resume()
+        if !host.frozenFrameView.isHidden {
+            host.hideFrozenFrame()
+        }
         overlay.paused = false
     }
 
