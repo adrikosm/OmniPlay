@@ -113,6 +113,7 @@
             switch event {
             case .heartbeat: _ = watchdog.handle(.heartbeat, now: .now)
             case .booted:
+                processLost = false
                 _ = watchdog.handle(.pageBooted, now: .now)
                 host?.runtimeDidEmit(.gradeReached(.intro))
                 if fastForward > 1 {
@@ -132,6 +133,7 @@
             case let .navigationFailed(detail):
                 onFailure?("The game page failed to load: \(detail)")
             case .processTerminated:
+                processLost = true
                 terminations += 1
                 writeTermination()
                 act(watchdog.handle(.terminated, now: .now))

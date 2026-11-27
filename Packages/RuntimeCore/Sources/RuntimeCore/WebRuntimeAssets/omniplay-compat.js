@@ -53,6 +53,134 @@
     return true;
   };
 
+  // RPG Maker MV (PixiJS 4): Community_Basic raises ImageCache.limit to 20 MPix (~240 MB with CPU + Metal textures),
+  // ImageCache._truncateCache never disposes evicted WebGL BaseTextures (leaving renderer.textureGC._managedTextures
+  // pinning both GPU textures and Image elements until the 600-frame sweep), and scene termination never zeroes
+  // private <canvas> backing stores (Window.contents, HUD backdrops, Snapshots). On iOS WKWebView that kills
+  // WebContent via Jetsam within minutes.
+  const installMVMemory = () => {
+    const IM = window.ImageManager, IC = window.ImageCache, B = window.Bitmap;
+    if (!IM || !IC || !B || !IM._imageCache || IM.__omniplayMVMemory) return false;
+    IM.__omniplayMVMemory = true;
+    // Pixel cap: 8 MPix default (~32 MB RGBA, ~64–96 MB with GPU textures); explicit imageCacheCapMB scales it.
+    const capPixels = profile.imageCacheCapMB ? Math.max(4000000, Math.round(profile.imageCacheCapMB * 40000)) : 8000000;
+    const clampLimit = () => { if (IC.limit > capPixels) IC.limit = capPixels; };
+    clampLimit();
+
+    const disposeGPU = (bitmap) => {
+      try { if (bitmap && bitmap.__baseTexture) bitmap.__baseTexture.dispose(); } catch (_) {}
+    };
+    const releasePrivateBitmap = (bitmap) => {
+      if (!bitmap || bitmap._url) return;
+      if ((bitmap.width || 0) * (bitmap.height || 0) <= 4) return;
+      try { if (bitmap.__baseTexture) bitmap.__baseTexture.destroy(); } catch (_) {}
+      try { if (bitmap.__canvas) { bitmap.__canvas.width = 0; bitmap.__canvas.height = 0; } } catch (_) {}
+      bitmap.__baseTexture = null;
+      bitmap.__canvas = null;
+      bitmap.__context = null;
+    };
+
+    // Dispose evicted GPU textures immediately on cache truncation so _managedTextures drops its strong ref.
+    const origTruncate = IC.prototype._truncateCache;
+    if (typeof origTruncate === "function") {
+      IC.prototype._truncateCache = function () {
+        clampLimit();
+        const items = this._items || {};
+        const before = Object.keys(items);
+        const bitmaps = before.map((k) => items[k] && items[k].bitmap);
+        origTruncate.call(this);
+        const after = this._items || {};
+        let evicted = 0;
+        for (let i = 0; i < before.length; i++) {
+          if (!after[before[i]] && bitmaps[i]) { disposeGPU(bitmaps[i]); evicted++; }
+        }
+        if (evicted > 0 && window.Graphics && typeof Graphics.callGC === "function") {
+          try { Graphics.callGC(); } catch (_) {}
+        }
+      };
+    }
+
+    // Walk a terminated scene's display tree before YEP_CoreEngine's clearChildren() detaches it, then release
+    // scene-owned private canvases (Window.contents, HUD layers, battle gauges) once terminate() finishes.
+    const collectPrivate = (root, cached, out) => {
+      const seen = new Set();
+      const stack = [root];
+      while (stack.length) {
+        const node = stack.pop();
+        if (!node || typeof node !== "object" || seen.has(node)) continue;
+        seen.add(node);
+        for (const prop of ["bitmap", "_bitmap", "contents"]) {
+          const b = node[prop];
+          if (b instanceof B && !b._url && !cached.has(b) && b !== window.SceneManager?._backgroundBitmap) out.add(b);
+        }
+        if (Array.isArray(node.children)) {
+          for (let i = 0; i < node.children.length; i++) stack.push(node.children[i]);
+        }
+      }
+    };
+    const hookScene = () => {
+      if (window.Scene_Base && !Scene_Base.prototype.__omniplayTerminate && typeof Scene_Base.prototype.terminate === "function") {
+        Scene_Base.prototype.__omniplayTerminate = true;
+        const origTerm = Scene_Base.prototype.terminate;
+        Scene_Base.prototype.terminate = function () {
+          const cached = new Set();
+          const items = IM._imageCache && IM._imageCache._items;
+          if (items) for (const k of Object.keys(items)) if (items[k] && items[k].bitmap) cached.add(items[k].bitmap);
+          const dead = new Set();
+          try { collectPrivate(this, cached, dead); } catch (_) {}
+          try { origTerm.call(this); } finally {
+            for (const b of dead) releasePrivateBitmap(b);
+            if (window.Graphics && typeof Graphics.callGC === "function") {
+              try { Graphics.callGC(); } catch (_) {}
+            }
+          }
+        };
+      }
+      if (window.SceneManager && !SceneManager.__omniplaySnap && typeof SceneManager.snapForBackground === "function") {
+        SceneManager.__omniplaySnap = true;
+        const origSnap = SceneManager.snapForBackground;
+        SceneManager.snapForBackground = function () {
+          const prev = this._backgroundBitmap;
+          origSnap.call(this);
+          if (prev && prev !== this._backgroundBitmap) releasePrivateBitmap(prev);
+        };
+      }
+    };
+    hookScene();
+    window.addEventListener("load", () => { clampLimit(); hookScene(); });
+
+    const trim = () => {
+      const prev = IC.limit;
+      IC.limit = Math.max(2000000, Math.floor(capPixels / 4));
+      try { IM._imageCache._truncateCache(); } catch (_) {}
+      IC.limit = Math.min(prev, capPixels);
+      if (window.Graphics && typeof Graphics.callGC === "function") {
+        try { Graphics.callGC(); } catch (_) {}
+      }
+    };
+    document.addEventListener("omniplay:trimcaches", trim);
+    return true;
+  };
+
+  // Sweep unused PixiJS 4 GPU textures every ~1 s (60 frames) instead of every 10 s (600 frames).
+  const tuneTextureGC = () => {
+    const G = window.Graphics;
+    if (!G || G.__omniplayTextureGC || typeof G._createRenderer !== "function") return false;
+    G.__omniplayTextureGC = true;
+    const apply = () => {
+      const gc = G._renderer && G._renderer.textureGC;
+      if (gc) gc.checkCountMax = 60;
+    };
+    const orig = G._createRenderer;
+    G._createRenderer = function () {
+      const res = orig.apply(this, arguments);
+      apply();
+      return res;
+    };
+    apply();
+    return true;
+  };
+
   // TyranoScript desktop builds may save to files through Electron's studio_api (or NW.js fs), which WebKit lacks.
   // Those saves go to web storage instead, which the storage mirror already carries to the host.
   const patchTyrano = () => {
@@ -115,6 +243,8 @@
     if (profile.isGameActivePatch && typeof SceneManager !== "undefined") SceneManager.isGameActive = () => true;
     if (profile.audioFileExtOgg && typeof AudioManager !== "undefined") AudioManager.audioFileExt = () => ".ogg";
     installImageCache();
+    installMVMemory();
+    tuneTextureGC();
     installFill();
     installDesktopLoop();
     if (typeof SceneManager !== "undefined" && SceneManager.run && !SceneManager.__omniplayBooted) {
@@ -123,7 +253,12 @@
     }
   };
   let tries = 0;
-  const timer = setInterval(() => { patch(); if ((window.ImageManager && window.ImageManager.__omniplayLRU) || ++tries > 600) clearInterval(timer); }, 50);
+  const done = () => {
+    const IM = window.ImageManager;
+    const memReady = IM && (IM.__omniplayLRU || (IM.__omniplayMVMemory && window.Graphics?.__omniplayTextureGC));
+    return Boolean(memReady && window.SceneManager?.__omniplayBooted);
+  };
+  const timer = setInterval(() => { patch(); if (done() || ++tries > 600) clearInterval(timer); }, 50);
   document.addEventListener("DOMContentLoaded", patch);
   window.addEventListener("load", patch);
   // An MV game that asks for the canvas renderer (Community_Basic's renderingMode) draws every sprite on the CPU and

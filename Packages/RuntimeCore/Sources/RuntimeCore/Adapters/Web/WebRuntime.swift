@@ -35,6 +35,9 @@
         var stopping = false
         var consoleSink: FileLogSink?
         var terminations = 0
+        /// True after WebContent terminated until the page boots again; prevents teardown from trying to autosave
+        /// against a dead page and deleting the last good crash-resume snapshot.
+        var processLost = false
         var inputFlushScheduled = false
         var watchdog = WebProcessWatchdog(now: .now)
         var watchdogTask: Task<Void, Never>?
@@ -161,7 +164,10 @@
             self.host = host
             host.runtimeDidEmit(.profileHint(key: "loopbackPort", value: String(port)))
             let config = WKWebViewConfiguration()
-            config.websiteDataStore = WKWebsiteDataStore(forIdentifier: configuration.game.rawValue)
+            let dataStore = WKWebsiteDataStore(forIdentifier: configuration.game.rawValue)
+            // Drop any HTTP cache entries accumulated by earlier builds without touching saved web storage.
+            await dataStore.removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast)
+            config.websiteDataStore = dataStore
             config.allowsInlineMediaPlayback = true
             config.mediaTypesRequiringUserActionForPlayback = []
             config.preferences.isElementFullscreenEnabled = false
@@ -333,7 +339,7 @@
         }
 
         public func handleMemoryPressure(_ level: MemoryPressureLevel) {
-            guard level == .critical else { return }
+            guard level == .warning || level == .critical else { return }
             webView?.evaluateJavaScript("window.OmniPlay && OmniPlay.trimCaches()", in: nil, in: .world(name: "OmniPlay")) { _ in }
         }
 
@@ -352,7 +358,7 @@
                 await consoleSink.close()
             }
             consoleSink = nil
-            if reason == .userExit || reason == .hostShutdown {
+            if !processLost, reason == .userExit || reason == .hostShutdown {
                 await autosave()
                 if let file = snapshotFile {
                     try? FileManager.default.removeItem(at: file)

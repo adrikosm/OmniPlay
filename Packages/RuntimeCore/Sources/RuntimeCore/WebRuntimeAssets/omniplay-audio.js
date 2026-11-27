@@ -47,6 +47,38 @@
       String.fromCharCode(b[29], b[30], b[31], b[32], b[33], b[34]) === "vorbis";
   };
 
+  // Small sound effects (battles, menus) are re-fetched and re-decoded by RPG Maker MV on every play. Cache their
+  // immutable AudioBuffers per AudioContext up to 12 MB (skipping large BGMs) so rapid battle SEs don't churn RAM.
+  const MAX_CACHE_BYTES = 12 * 1024 * 1024;
+  const MAX_ENTRY_BYTES = 2 * 1024 * 1024;
+  const MAX_OGG_BYTES = 256 * 1024;
+  const audioCaches = new WeakMap();
+  const clearableCaches = new Set();
+  const hashBytes = (buffer) => {
+    const bytes = new Uint8Array(buffer);
+    let h = 2166136261;
+    const step = Math.max(1, Math.floor(bytes.length / 4096));
+    for (let i = 0; i < bytes.length; i += step) { h ^= bytes[i]; h = Math.imul(h, 16777619); }
+    return bytes.length + ":" + (h >>> 0).toString(16);
+  };
+  const cacheFor = (ctx) => {
+    let state = audioCaches.get(ctx);
+    if (!state) {
+      state = { map: new Map(), bytes: 0 };
+      audioCaches.set(ctx, state);
+      clearableCaches.add(new WeakRef(state));
+    }
+    return state;
+  };
+  document.addEventListener("omniplay:trimcaches", () => {
+    for (const ref of clearableCaches) {
+      const state = ref.deref();
+      if (!state) { clearableCaches.delete(ref); continue; }
+      state.map.clear();
+      state.bytes = 0;
+    }
+  });
+
   const Base = window.BaseAudioContext || window.AudioContext || window.webkitAudioContext;
   const targets = [Base, window.webkitAudioContext, window.webkitOfflineAudioContext].filter((c) => c && c.prototype && c.prototype.decodeAudioData);
   for (const Ctx of new Set(targets)) {
@@ -55,9 +87,36 @@
     const patched = function (buffer, success, failure) {
       if (!isOggVorbis(buffer)) return original.call(this, buffer, success, failure);
       const context = this;
+      const cacheable = buffer.byteLength <= MAX_OGG_BYTES && !(window.OfflineAudioContext && context instanceof OfflineAudioContext);
+      const key = cacheable ? hashBytes(buffer) : null;
+      const state = cacheable ? cacheFor(context) : null;
+      if (state && state.map.has(key)) {
+        const entry = state.map.get(key);
+        state.map.delete(key);
+        state.map.set(key, entry);
+        const hit = Promise.resolve(entry.audio);
+        if (success || failure) hit.then(success, failure);
+        return hit;
+      }
       const promise = fetch(ENDPOINT, { method: "POST", body: buffer, headers: { "Content-Type": "application/ogg" } })
         .then((response) => { if (!response.ok) throw new DOMException("OmniPlay could not decode this audio", "EncodingError"); return response.arrayBuffer(); })
-        .then((wav) => new Promise((resolve, reject) => original.call(context, wav, resolve, reject)));
+        .then((wav) => new Promise((resolve, reject) => original.call(context, wav, resolve, reject)))
+        .then((audio) => {
+          if (state && audio) {
+            const bytes = (audio.length || 0) * (audio.numberOfChannels || 1) * 4;
+            if (bytes > 0 && bytes <= MAX_ENTRY_BYTES) {
+              if (state.map.has(key)) { state.bytes -= state.map.get(key).bytes; state.map.delete(key); }
+              state.map.set(key, { audio, bytes });
+              state.bytes += bytes;
+              for (const [oldKey, old] of state.map) {
+                if (state.bytes <= MAX_CACHE_BYTES) break;
+                state.map.delete(oldKey);
+                state.bytes -= old.bytes;
+              }
+            }
+          }
+          return audio;
+        });
       if (success || failure) promise.then(success, failure);
       return promise;
     };

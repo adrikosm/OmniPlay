@@ -14,7 +14,9 @@ public struct HeaderPolicy: Sendable, Hashable {
 
     func apply(to response: inout HTTPResponse) {
         response.headers.append(("X-Content-Type-Options", "nosniff"))
-        response.headers.append(("Cache-Control", "private, max-age=0"))
+        // Files already live on local flash: `private, max-age=0` made WebKit.Networking copy >1 GB of loopback
+        // images and decoded WAVs into its HTTP disk cache over a single session.
+        response.headers.append(("Cache-Control", "no-store"))
         response.headers.append(("Accept-Ranges", "bytes"))
         if coopCoep {
             response.headers.append(("Cross-Origin-Opener-Policy", "same-origin"))
