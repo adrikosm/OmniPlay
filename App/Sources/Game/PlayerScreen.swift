@@ -160,10 +160,7 @@ struct PlayerScreen: View {
                     logURL: model.sessionLog,
                     fastForward: overlay.speed == nil ? nil : overlay.fastForward,
                     speed: overlay.speed ?? .multipliers,
-                    onFastForward: { multiplier in
-                        overlay.fastForward = multiplier
-                        Task { await model.coordinator?.setFastForward(multiplier) }
-                    },
+                    onFastForward: { setFastForward($0) },
                     engineMenu: overlay.engineMenu,
                     onEngineMenu: {
                         closeMenu() // dismissing resumes; the engine opens its menu once running again
@@ -209,6 +206,11 @@ extension PlayerScreen {
     func firstPicture() {
         OPLog.log(.ui, .info, "launch timing: first frame after \(Self.ms(since: startedAt)) ms")
         notes.settled = true
+    }
+
+    func setFastForward(_ multiplier: Int) {
+        overlay.fastForward = multiplier
+        Task { await model.coordinator?.setFastForward(multiplier) }
     }
 
     /// The notes ride in the overlay like the controls, above them and below the host's pause button; only the leave

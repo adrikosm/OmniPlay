@@ -132,6 +132,8 @@ extension PlayerScreen {
             settleSoon()
         case let .log(.javascript, line) where !notes.settled && line.hasPrefix("[error] "):
             notes.pageError = "The game reported: " + line.dropFirst(8)
+        case let .fastForwardChanged(multiplier):
+            overlay.fastForward = multiplier
         default:
             break
         }
@@ -188,6 +190,7 @@ extension PlayerScreen {
     /// Starts the runtime, with the "Starting…" note when that takes over a second; it stays until the first picture.
     func launch() async {
         introReached = false
+        overlay.fastForward = 1
         notes.restart(runtime: model.pendingFallback[game.id] ?? snapshot.resolution.selectedRuntime, firstStart: game.lastPlayedAt == nil)
         let startingNote = Task {
             try await Task.sleep(for: .seconds(1))
@@ -294,7 +297,7 @@ extension PlayerScreen {
             overlay: overlay,
             onHitRegions: { [weak surface] regions in surface?.regions = regions },
             onEditControls: { Task { await editControls() } },
-            onFastForward: { multiplier in Task { await model.coordinator?.setFastForward(multiplier) } },
+            onFastForward: { setFastForward($0) },
             send: { model.send($0) }
         ))
         hostInOverlay(controller, surface: surface, at: 0)

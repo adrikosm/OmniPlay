@@ -91,7 +91,6 @@ struct OverlayControls: View {
     @State private var rowTop = 20.0
     /// A swipe on the buttons also ends as a tap on one of them; that tap is dropped.
     @State private var swipedAt: ContinuousClock.Instant?
-    @State private var holdingSpeed = false
     /// With the buttons hidden, the eye itself fades out after a few seconds; a tap where it was brings it back.
     @State private var eyeAsleep = false
     @State private var eyeSleep: Task<Void, Never>?
@@ -331,24 +330,23 @@ struct OverlayControls: View {
             .accessibilityLabel("Edit touch controls")
     }
 
-    /// Held: the fastest speed; let go: the speed chosen in Pause. Ren'Py's fastest is Skip, all text.
+    /// Tap to toggle the fastest speed on or off (Ren'Py's fastest is Skip, all text). Also clears any speed chosen in Pause.
     @ViewBuilder private var fastForwardButton: some View {
         if let fastest = overlay.speed?.options.last?.value, fastest > 1 {
-            Image(systemName: "forward.fill")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(Theme.textPrimary)
-                .frame(width: 44, height: 44)
-                .glass(Circle())
-                .overlay(Circle().fill(Theme.edge.opacity(holdingSpeed ? 0.18 : 0)))
-                .scaleEffect(holdingSpeed && !reduceMotion ? 0.9 : 1)
-                .animation(Theme.motion(Theme.press, reduce: reduceMotion), value: holdingSpeed)
-                .onLongPressGesture(minimumDuration: 0, maximumDistance: 60, perform: {}, onPressingChanged: { pressing in
-                    holdingSpeed = pressing
-                    onFastForward(pressing ? fastest : overlay.fastForward)
-                })
-                .gameControlHitRegion()
-                .accessibilityLabel(overlay.speed?.title == "Skip" ? "Skip text while held" : "Fast forward while held")
-                .accessibilityAddTraits(.isButton)
+            let active = overlay.fastForward > 1
+            let skip = overlay.speed?.title == "Skip"
+            Button {
+                unlessSwiped { onFastForward(active ? 1 : fastest) }
+            } label: {
+                Image(systemName: active ? "forward.fill" : "forward")
+                    .contentTransition(.symbolEffect(.replace))
+            }
+            .buttonStyle(.round(active: active))
+            .gameControlHitRegion()
+            .sensoryFeedback(.selection, trigger: active)
+            .accessibilityLabel(skip ? (active ? "Stop skipping text" : "Skip text") : (active ? "Stop fast forward" : "Fast forward"))
+            .accessibilityValue(active ? "On" : "Off")
+            .accessibilityAddTraits(active ? .isSelected : [])
         }
     }
 }

@@ -60,23 +60,60 @@
         }
 
         public func setFastForward(_ mode: Int) {
+            skipWatch?.cancel()
+            skipWatch = nil
             fastForward = mode
             // `_preferences` is the player's own, saved with the game: the value before the first change is kept in
             // persistent and put back when Skip goes off (omniplay_host.rpy shares the record with its switch).
             let keep = "if persistent._omniplay_skip_unseen is None: persistent._omniplay_skip_unseen = _preferences.skip_unseen\n"
+            let off = """
+            if persistent._omniplay_skip_unseen is not None and not __import__("omniplay_host").switches().get("skipUnseen"):
+                _preferences.skip_unseen = persistent._omniplay_skip_unseen
+                persistent._omniplay_skip_unseen = None
+            renpy.config.skipping = None
+            """
             let code = switch mode {
             case 2: keep + "_preferences.skip_unseen = False\nrenpy.config.skipping = 'slow'"
             case 3: keep + "_preferences.skip_unseen = True\nrenpy.config.skipping = 'slow'"
-            default: """
-                if persistent._omniplay_skip_unseen is not None and not __import__("omniplay_host").switches().get("skipUnseen"):
-                    _preferences.skip_unseen = persistent._omniplay_skip_unseen
-                    persistent._omniplay_skip_unseen = None
-                renpy.config.skipping = None
-                """
+            default: off
             }
-            Task {
+            skipWatch = Task { [weak self] in
+                guard let self else { return }
                 let reply = try? await send(["op": "exec", "code": code])
-                OPLog.log(.runtime, .info, "renpy skip mode \(mode): \(reply?["ok"] as? Bool == true ? "set" : "refused")")
+                let ok = reply?["ok"] as? Bool == true
+                OPLog.log(.runtime, .info, "renpy skip mode \(mode): \(ok ? "set" : "refused")")
+                guard mode > 1, !Task.isCancelled else { return }
+                guard ok else {
+                    if fastForward == mode {
+                        fastForward = 1
+                        host?.runtimeDidEmit(.fastForwardChanged(1))
+                    }
+                    return
+                }
+                // Ren'Py drops out of Skip on its own at a choice menu or screen tap. Poll `config.skipping` via
+                // read-only `get` (unlike `eval`, it never restarts the interaction) so the toggle stays accurate.
+                let query: [String: Any] = ["op": "get", "target": ["kind": "store", "store": "store", "path": ["config", "skipping"]]]
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(300))
+                    guard !Task.isCancelled, !stopping, fastForward == mode else { return }
+                    guard library?.status == .running, let state = try? await send(query) else { continue }
+                    let stopped: Bool
+                    if state["error"] as? String == "notInGame" {
+                        stopped = true
+                    } else if let entries = state["entries"] as? [[String: Any]], let first = entries.first {
+                        let value = first["value"]
+                        stopped = value == nil || value is NSNull || (value as? Bool) == false || (value as? String)?.isEmpty == true
+                    } else {
+                        stopped = false
+                    }
+                    if stopped {
+                        _ = try? await send(["op": "exec", "code": off])
+                        guard !Task.isCancelled, fastForward == mode else { return }
+                        fastForward = 1
+                        host?.runtimeDidEmit(.fastForwardChanged(1))
+                        return
+                    }
+                }
             }
         }
     }
