@@ -70,20 +70,30 @@ extension ButtonStyle where Self == PillButtonStyle {
     static var destructive: PillButtonStyle { PillButtonStyle(kind: .destructive) }
 }
 
-/// A round glass button (back, favourite, sort, controller, pause). Shrinks and brightens while pressed.
+/// A round glass button (back, favourite, sort, controller, pause). Shrinks and brightens while pressed;
+/// `active` marks an on toggle with the ice-blue accent.
 struct RoundButtonStyle: ButtonStyle {
     var size: CGFloat = 44
+    var active = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 17, weight: .semibold))
-            .foregroundStyle(Theme.textPrimary)
+            .foregroundStyle(active ? Theme.accent : Theme.textPrimary)
             .frame(width: size, height: size)
             .glass(Circle())
-            .overlay(Circle().fill(Theme.edge.opacity(configuration.isPressed ? 0.18 : 0)))
+            .overlay(
+                Circle().fill(
+                    active
+                        ? Theme.accent.opacity(configuration.isPressed ? 0.28 : 0.18)
+                        : Theme.edge.opacity(configuration.isPressed ? 0.18 : 0)
+                )
+            )
+            .overlay(Circle().strokeBorder(Theme.accent.opacity(active ? 0.85 : 0), lineWidth: 1.5))
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.9 : 1)
             .animation(Theme.motion(Theme.press, reduce: reduceMotion), value: configuration.isPressed)
+            .animation(Theme.motion(Theme.quick, reduce: reduceMotion), value: active)
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(.rect)
     }
@@ -91,7 +101,8 @@ struct RoundButtonStyle: ButtonStyle {
 
 extension ButtonStyle where Self == RoundButtonStyle {
     static var round: RoundButtonStyle { RoundButtonStyle() }
-    static func round(_ size: CGFloat) -> RoundButtonStyle { RoundButtonStyle(size: size) }
+    static func round(_ size: CGFloat, active: Bool = false) -> RoundButtonStyle { RoundButtonStyle(size: size, active: active) }
+    static func round(active: Bool) -> RoundButtonStyle { RoundButtonStyle(active: active) }
 }
 
 /// A text link (Done, Show, Restore, Import, Clear finished): accent, 44 pt tall, lighter while pressed. A destructive

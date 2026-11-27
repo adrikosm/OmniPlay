@@ -60,6 +60,7 @@
         /// Live translation: translations waiting for the next mailbox visit, and the visiting task.
         var liveOut: [String: String] = [:]
         var livePoll: Task<Void, Never>?
+        var skipWatch: Task<Void, Never>?
         public var onMissedText: (@MainActor (String) -> Void)? {
             didSet { startLivePoll() }
         }
@@ -295,6 +296,8 @@
             watch = nil
             livePoll?.cancel()
             livePoll = nil
+            skipWatch?.cancel()
+            skipWatch = nil
             observers.forEach(NotificationCenter.default.removeObserver)
             observers = []
             host?.hideFrozenFrame()

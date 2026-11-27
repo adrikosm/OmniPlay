@@ -31,6 +31,8 @@ public enum RuntimeEvent: Sendable {
     case profileHint(key: String, value: String)
     /// The engine ended the session by itself (the game's own Quit, or an error it could not show); the shell leaves.
     case ended(status: Int32)
+    /// The engine changed its own speed or skip state (for instance, Ren'Py stopping Skip at a choice or tap).
+    case fastForwardChanged(Int)
 }
 
 /// What the app hands the coordinator: the record, the descriptor and the resolution already made for this game.
