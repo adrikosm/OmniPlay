@@ -1,0 +1,24 @@
+diff --git a/drivers/apple_embedded/godot_view_renderer.mm b/drivers/apple_embedded/godot_view_renderer.mm
+index 60c6701..cd3fa21 100644
+--- a/drivers/apple_embedded/godot_view_renderer.mm
++++ b/drivers/apple_embedded/godot_view_renderer.mm
+@@ -52,6 +52,8 @@ @interface GDTViewRenderer ()
+ 
+ @end
+ 
++extern "C" void op_godot_request(int command);
++
+ @implementation GDTViewRenderer
+ 
+ - (BOOL)setupView:(UIView *)view {
+@@ -113,7 +115,9 @@ - (void)renderOnView:(UIView *)view {
+ 		return;
+ 	}
+ 
+-	OS_AppleEmbedded::get_singleton()->iterate();
++	if (OS_AppleEmbedded::get_singleton()->iterate()) {
++		op_godot_request(2);
++	}
+ }
+ 
+ @end

@@ -125,10 +125,13 @@ extension AppModel {
         await Task.detached {
             guard let index = try? PathIndex.open(at: indexURL) else { return }
             for pack in enabled {
-                try? index.rebuild(
-                    layer: "overrides/translations/\(pack.id)",
-                    root: root.appending(path: pack.id, directoryHint: .isDirectory)
-                )
+                let layerName = "overrides/translations/\(pack.id)"
+                if (try? index.count(layer: layerName)) ?? 0 == 0 {
+                    try? index.rebuild(
+                        layer: layerName,
+                        root: root.appending(path: pack.id, directoryHint: .isDirectory)
+                    )
+                }
             }
         }.value
         if let dictionary = enabled.first(where: { $0.format == TranslationFormat.mtoolJSON.rawValue }), !dictionary.contentType.isEmpty {

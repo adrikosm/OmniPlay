@@ -1,6 +1,7 @@
 import GameCore
 import GameDetection
 import GameStore
+import OverlayVFS
 import PhotosUI
 import RuntimeCore
 import SaveKit
@@ -25,6 +26,29 @@ extension GameDetailView {
                                 title: "Before first launch",
                                 subtitle: snapshot.resolution.requiredPreparation.map(Self.describe).joined(separator: ", ")
                             )
+                        }
+                        if let missingRTP {
+                            ListRow(title: "RTP status", subtitle: missingRTP) {
+                                RowValue(text: "Missing")
+                            }
+                        } else if LayerSetBuilder.rtpFamily(for: game.engine) != nil {
+                            ListRow(title: "RTP status") { RowValue(text: "Installed") }
+                        }
+                        if facts.failedMedia > 0 {
+                            ListRow(
+                                title: "Media preparation",
+                                subtitle: "\(facts.failedMedia) file\(facts.failedMedia == 1 ? "" : "s") failed to convert; see Diagnostics"
+                            ) {
+                                RowValue(text: "\(facts.failedMedia) failed")
+                            }
+                        }
+                        if !facts.activeOverrides.isEmpty {
+                            ListRow(
+                                title: "Active overrides",
+                                subtitle: facts.activeOverrides.joined(separator: ", ")
+                            ) {
+                                RowValue(text: "\(facts.activeOverrides.count)")
+                            }
                         }
                         ListRow(title: "Size") { RowValue(text: game.installBytes.formatted(.byteCount(style: .file))) }
                         ListRow(title: "Added") { RowValue(text: game.importedAt.formatted(date: .abbreviated, time: .omitted)) }
@@ -53,13 +77,14 @@ extension GameDetailView {
 
     /// How the game runs: memory saving for very large web titles, and picking a runtime by hand.
     @ViewBuilder var runSettings: some View {
+        let webEngine = [.rpgMakerMV, .rpgMakerMZ, .html5, .unityWeb, .godotWeb, .kirikiri, .flash].contains(game.engine)
         let lowMemoryEngine = game.engine == .rpgMakerMZ || game.engine == .rpgMakerMV || game.engine == .html5
         let canChoose = snapshot.map { snap in
             let r = snap.resolution
             return (!r.fallbacks.isEmpty || r.selectedRuntime == nil)
                 && (snap.report.outcome.isPlayableClass || snap.report.outcome == .unknownEngine || snap.report.outcome == .unknownVersion)
         } ?? false
-        if lowMemoryEngine || canChoose {
+        if lowMemoryEngine || webEngine || canChoose {
             GlassSection("How it runs") {
                 if lowMemoryEngine {
                     ListRow(
@@ -70,6 +95,19 @@ extension GameDetailView {
                         Toggle("Reduce memory use", isOn: Binding(get: { lowMemory }, set: { on in
                             lowMemory = on
                             model.setLowMemory(on, for: game.id)
+                        }))
+                        .labelsHidden()
+                    }
+                }
+                if webEngine {
+                    ListRow(
+                        icon: "network",
+                        title: "Allow external network",
+                        subtitle: "Off by default. Turn on only if this web game loads scripts from the internet."
+                    ) {
+                        Toggle("Allow external network", isOn: Binding(get: { allowExternalNetwork }, set: { on in
+                            allowExternalNetwork = on
+                            model.setAllowExternalNetwork(on, for: game.id)
                         }))
                         .labelsHidden()
                     }
@@ -264,6 +302,12 @@ extension GameDetailView {
             }
             out.snapshot = SaveVault.snapshots(location: SaveLocation.forGame(id, paths: paths)).first
                 .map { SaveBackupsView.label($0.manifest.provenance.origin) }
+            out.activeOverrides = ((try? store.overrides.all(game: id)) ?? [])
+                .filter { !$0.key.hasPrefix("hint.") && !$0.valueJson.isEmpty }
+                .map(\.key)
+                .sorted()
+            out.failedMedia = ((try? store.fetchAll(MediaJobRecord.self, game: id)) ?? [])
+                .count { $0.state == "failed" }
             return out
         }.value
     }

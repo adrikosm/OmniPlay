@@ -60,6 +60,7 @@ public final class ScummVMEngineLibrary: @unchecked Sendable {
     private var loadedAPI: API?
     private var api: API? { lock.withLock { loadedAPI } }
     @MainActor public private(set) var bootInvoked = false
+    @MainActor private var bootTask: Task<Void, Error>?
     private static let openedLock = NSLock()
     private nonisolated(unsafe) static var opened: ScummVMEngineLibrary?
 
@@ -137,24 +138,36 @@ public final class ScummVMEngineLibrary: @unchecked Sendable {
         return path.hasPrefix("/") ? path : "/" + path
     }
 
-    /// Starts ScummVM's thread once per process (main thread only) and waits until it is ready for a game.
+    /// Starts ScummVM's thread once per process (serialized on `@MainActor`) and waits until it is ready for a game.
     /// `configFile` is ScummVM's own settings file, which the caller writes first.
     @MainActor
     public func startIfNeeded(configFile: URL) async throws {
-        let api = try load()
-        if Status(rawValue: api.status()) == .notStarted {
-            // The shim copies argv for ScummVM; these copies live only for the call.
-            var argv = ["scummvm", "-c", Self.scummPath(configFile)].map { strdup($0) } + [nil]
-            _ = api.start(Int32(argv.count - 1), &argv)
-            bootInvoked = true
-            argv.forEach { free($0) }
-            OPLog.log(.runtime, .info, "ScummVM started")
+        if let existing = bootTask {
+            try await existing.value
+            return
         }
-        let deadline = ContinuousClock.now + .seconds(30)
-        while status == .notStarted, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(50))
+        let task = Task { @MainActor in
+            let api = try self.load()
+            if Status(rawValue: api.status()) == .notStarted {
+                var argv = ["scummvm", "-c", Self.scummPath(configFile)].map { strdup($0) } + [nil]
+                _ = api.start(Int32(argv.count - 1), &argv)
+                self.bootInvoked = true
+                argv.forEach { free($0) }
+                OPLog.log(.runtime, .info, "ScummVM started")
+            }
+            let deadline = ContinuousClock.now + .seconds(30)
+            while self.status == .notStarted, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            guard self.status != .notStarted, self.status != .exited else { throw Failure.notReady }
         }
-        guard status != .notStarted, status != .exited else { throw Failure.notReady }
+        bootTask = task
+        do {
+            try await task.value
+        } catch {
+            bootTask = nil
+            throw error
+        }
     }
 
     public var isStarted: Bool { api.map { Status(rawValue: $0.status()) != .notStarted } ?? false }

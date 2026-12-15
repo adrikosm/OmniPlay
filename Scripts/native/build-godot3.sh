@@ -20,6 +20,7 @@ SRC="$NATIVE_ROOT/Native/godot3/src"
 WORK="$NATIVE_ROOT/Native/build/godot3"
 OUT="$NATIVE_ROOT/Native/prebuilt/godot3"
 [[ -f "$SRC/SConstruct" ]] || { echo "Native/godot3/src is empty: git submodule update --init Native/godot3/src" >&2; exit 1; }
+apply_patches "$SRC" "$NATIVE_ROOT/Native/patches/godot3"
 RENAMES="$(cat "$NATIVE_ROOT/Native/godot3/objc-renames.txt")"
 FRAMEWORKS=(UIKit Foundation CoreFoundation AudioToolbox AVFoundation CoreAudio CoreMotion GameController QuartzCore
             OpenGLES CoreText CoreGraphics CoreVideo CoreMedia CoreHaptics Security SystemConfiguration MediaPlayer

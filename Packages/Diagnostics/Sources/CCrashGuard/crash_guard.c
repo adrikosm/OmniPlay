@@ -41,7 +41,8 @@ typedef struct {
 } recovery_t;
 
 static pthread_t main_thread;
-static char directory[1024];
+static char directory_buf[2][1024];
+static _Atomic int active_dir;
 static int stderr_fd = -1;
 static int notify_pipe[2] = {-1, -1};
 static char summary[512];
@@ -157,9 +158,10 @@ static const char *signal_meaning(int sig) {
 }
 
 static int open_report(const char *name) {
-    char path[sizeof(directory) + 32];
+    int slot = atomic_load_explicit(&active_dir, memory_order_acquire) & 1;
+    char path[1024 + 32];
     path[0] = 0;
-    strlcpy(path, directory, sizeof(path));
+    strlcpy(path, directory_buf[slot], sizeof(path));
     strlcat(path, "/", sizeof(path));
     strlcat(path, name, sizeof(path));
     return path[1] ? open(path, O_WRONLY | O_CREAT | O_APPEND, 0644) : -1;
@@ -223,8 +225,14 @@ static int unsafe_to_leave(const frames_t *frames) {
     }
     for (int i = 0; i < frames->inside; i++) {
         Dl_info info;
-        if (dladdr((void *)frames->pc[i], &info) && info.dli_fname && strstr(info.dli_fname, "libdispatch")) {
-            return 1;
+        if (dladdr((void *)frames->pc[i], &info) && info.dli_fname) {
+            // Never longjmp across GCD, malloc, ObjC runtime, or pthread mutex locks: leaving them held deadlocks the app.
+            if (strstr(info.dli_fname, "libdispatch") ||
+                strstr(info.dli_fname, "libsystem_malloc") ||
+                strstr(info.dli_fname, "libobjc") ||
+                strstr(info.dli_fname, "libsystem_pthread")) {
+                return 1;
+            }
         }
     }
     return 0;
@@ -335,11 +343,14 @@ static void die(int sig) {
 
 static void handler(int sig, siginfo_t *info, void *raw) {
     pthread_t self = pthread_self();
-    if (atomic_load(&handling) == self) { // faulted inside this handler
-        die(sig);
-        return;
+    pthread_t expected = (pthread_t)0;
+    while (!atomic_compare_exchange_weak(&handling, &expected, self)) {
+        if (expected == self) { // faulted inside this handler
+            die(sig);
+            return;
+        }
+        expected = (pthread_t)0;
     }
-    atomic_store(&handling, self);
     int is_main = pthread_equal(self, main_thread);
     int level = is_main ? depth : 0;
     const char *engine = level > 0 ? recoveries[level - 1].engine : NULL;
@@ -512,7 +523,9 @@ void op_crash_install(void) {
 }
 
 void op_crash_set_directory(const char *path) {
-    strlcpy(directory, path ? path : "", sizeof(directory));
+    int next = (atomic_load_explicit(&active_dir, memory_order_relaxed) + 1) & 1;
+    strlcpy(directory_buf[next], path ? path : "", sizeof(directory_buf[next]));
+    atomic_store_explicit(&active_dir, next, memory_order_release);
     summary[0] = 0; // a new session starts with no cause
 }
 

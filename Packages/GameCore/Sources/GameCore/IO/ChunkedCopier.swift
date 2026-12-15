@@ -8,7 +8,8 @@ public enum ChunkedCopier {
 
     public static func copy(
         from source: URL,
-        to destination: URL
+        to destination: URL,
+        sync: Bool = true
     ) async throws {
         let temp = destination.deletingLastPathComponent().appending(path: ".\(destination.lastPathComponent).part-\(UUID().uuidString)")
         let fm = FileManager.default
@@ -26,7 +27,9 @@ public enum ChunkedCopier {
                 try output.write(contentsOf: data)
                 return true
             }) {}
-            try output.synchronize()
+            if sync {
+                try output.synchronize()
+            }
             try output.close()
             if fm.fileExists(atPath: destination.path(percentEncoded: false)) {
                 _ = try fm.replaceItemAt(destination, withItemAt: temp)
@@ -74,7 +77,7 @@ public enum BoundedReader {
 
 /// `clonefile(2)` where the volume supports it, streaming copy otherwise.
 public enum APFSClone {
-    public static func clone(from source: URL, to destination: URL) async throws {
+    public static func clone(from source: URL, to destination: URL, sync: Bool = true) async throws {
         try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         if clonefile(source.path(percentEncoded: false), destination.path(percentEncoded: false), 0) == 0 {
             return
@@ -86,6 +89,6 @@ public enum APFSClone {
                 reason: "clone"
             )
         }
-        try await ChunkedCopier.copy(from: source, to: destination)
+        try await ChunkedCopier.copy(from: source, to: destination, sync: sync)
     }
 }

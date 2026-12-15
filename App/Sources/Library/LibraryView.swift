@@ -63,6 +63,7 @@ struct LibraryContent: View {
     /// Which way the featured title rolls: forward along the shelf rises from below.
     @State var forward = true
     @State var shelfWidth: CGFloat = 500
+    @State var containerWidth: CGFloat = 600
     @State var pendingDelete: GameRecord?
     @State var pendingCollectionDelete: CollectionSummary?
     /// Naming a new collection; `adding` is the game it starts with, if it came from a cover's menu.
@@ -76,40 +77,30 @@ struct LibraryContent: View {
     var featured: GameRecord? { viewModel.games.first { $0.id == featuredID } ?? viewModel.games.first }
 
     var body: some View {
-        Group {
-            if wide {
-                VStack(alignment: .leading, spacing: 22) {
-                    header
-                    recheckNotice
-                    if let featured {
+        ScrollView {
+            VStack(alignment: .leading, spacing: wide ? 22 : Theme.s6) {
+                header
+                recheckNotice
+                if let featured {
+                    if wide {
                         HStack(alignment: .top, spacing: 30) {
-                            featuredColumn(featured).frame(width: 300, alignment: .leading)
+                            featuredColumn(featured)
+                                .frame(width: min(300, max(230, containerWidth * 0.36)), alignment: .leading)
                             shelf
                         }
                     } else {
-                        emptyState
+                        featuredColumn(featured)
+                        grid
                     }
-                    Spacer(minLength: 0)
+                } else {
+                    emptyState
                 }
-                .padding(.top, Theme.s3)
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: Theme.s6) {
-                        header
-                        recheckNotice
-                        if let featured {
-                            featuredColumn(featured)
-                            grid
-                        } else {
-                            emptyState
-                        }
-                    }
-                    .padding(.top, Theme.s3)
-                    .padding(.bottom, 96)
-                }
-                .scrollBounceBehavior(.basedOnSize)
             }
+            .padding(.top, Theme.s3)
+            .padding(.bottom, 96)
         }
+        .scrollBounceBehavior(.basedOnSize)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
         .padding(.horizontal, Theme.s4)
         .canvas()
         #if DEBUG

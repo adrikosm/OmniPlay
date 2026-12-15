@@ -16,6 +16,12 @@ public enum PathKey {
         }
         return p.precomposedStringWithCanonicalMapping.lowercased()
     }
+
+    /// Parent directory key for a normalized key (`"a/b/c"` -> `"a/b"`, `"a"` -> `""`).
+    public static func parent(of key: String) -> String {
+        guard let slash = key.lastIndex(of: "/") else { return "" }
+        return String(key[..<slash])
+    }
 }
 
 public struct IndexedEntry: Sendable, Hashable, Codable, FetchableRecord {
@@ -29,8 +35,8 @@ public struct IndexedEntry: Sendable, Hashable, Codable, FetchableRecord {
 /// Per-game case-insensitive index at `Games/<id>/index.sqlite`, separate from the library database so
 /// it can be deleted and rebuilt independently. Layers are named (`original`, `generated`, `overrides/mods/x`).
 public final class PathIndex: Sendable {
-    public static let schemaVersion = 1
-    public static let batchSize = 500
+    public static let schemaVersion = 2
+    public static let batchSize = 2000
     public let url: URL
     let queue: DatabaseQueue
 
@@ -48,14 +54,26 @@ public final class PathIndex: Sendable {
 
     private init(url: URL) throws {
         self.url = url
-        queue = try DatabaseQueue(path: url.path(percentEncoded: false))
+        var config = Configuration()
+        config.prepareDatabase { db in
+            try db.execute(sql: "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY;")
+        }
+        queue = try DatabaseQueue(path: url.path(percentEncoded: false), configuration: config)
         try queue.write { db in
             let version = try Int.fetchOne(db, sql: "PRAGMA user_version") ?? 0
             if version != Self.schemaVersion {
                 try db.execute(sql: """
                 DROP TABLE IF EXISTS entries; DROP TABLE IF EXISTS collisions;
-                CREATE TABLE entries (layer TEXT NOT NULL, key TEXT NOT NULL, real_rel TEXT NOT NULL, is_dir INTEGER NOT NULL,
-                                      size INTEGER NOT NULL, PRIMARY KEY (layer, key)) WITHOUT ROWID;
+                CREATE TABLE entries (
+                    layer TEXT NOT NULL,
+                    key TEXT NOT NULL,
+                    parent_key TEXT NOT NULL,
+                    real_rel TEXT NOT NULL,
+                    is_dir INTEGER NOT NULL,
+                    size INTEGER NOT NULL,
+                    PRIMARY KEY (layer, key)
+                ) WITHOUT ROWID;
+                CREATE INDEX idx_entries_parent ON entries (layer, parent_key, key);
                 CREATE TABLE collisions (layer TEXT NOT NULL, key TEXT NOT NULL, kept_real TEXT NOT NULL, dropped_real TEXT NOT NULL);
                 PRAGMA user_version = \(Self.schemaVersion);
                 """)
@@ -91,15 +109,26 @@ public final class PathIndex: Sendable {
         try queue.backup(to: DatabaseQueue(path: destination.path(percentEncoded: false)))
     }
 
-    /// Direct children of `directoryKey` (`""` for the layer root), paged.
-    public func children(layer: String, directoryKey: String, limit: Int = 500, offset: Int = 0) throws -> [IndexedEntry] {
-        // The directory name is literal: `audio/[se]` must not become a GLOB character class.
-        let prefix = directoryKey.isEmpty ? "" : Self.globLiteral(directoryKey) + "/"
+    /// All entries for `layers` in a single sequential scan, used to build an immutable in-memory snapshot.
+    public func allEntries(layers: [String]) throws -> [IndexedEntry] {
+        guard !layers.isEmpty else { return [] }
         return try queue.read { db in
+            let marks = Array(repeating: "?", count: layers.count).joined(separator: ",")
+            return try IndexedEntry.fetchAll(
+                db,
+                sql: "SELECT layer, key, real_rel AS realRel, is_dir AS isDir, size FROM entries WHERE layer IN (\(marks))",
+                arguments: StatementArguments(layers)
+            )
+        }
+    }
+
+    /// Direct children of `directoryKey` (`""` for the layer root), paged via the `(layer, parent_key, key)` index.
+    public func children(layer: String, directoryKey: String, limit: Int = 500, offset: Int = 0) throws -> [IndexedEntry] {
+        try queue.read { db in
             try IndexedEntry.fetchAll(db, sql: """
             SELECT layer, key, real_rel AS realRel, is_dir AS isDir, size FROM entries
-            WHERE layer = ? AND key GLOB ? AND key NOT GLOB ? AND key <> ? ORDER BY key LIMIT ? OFFSET ?
-            """, arguments: [layer, prefix + "*", prefix + "*/*", directoryKey, limit, offset])
+            WHERE layer = ? AND parent_key = ? ORDER BY key LIMIT ? OFFSET ?
+            """, arguments: [layer, directoryKey, limit, offset])
         }
     }
 
@@ -132,10 +161,12 @@ public final class PathIndex: Sendable {
     ) ?? 0 } }
 
     public func upsert(layer: String, relativePath: String, isDirectory: Bool, size: Int64) throws {
+        let key = PathKey.normalize(relativePath)
+        let parent = PathKey.parent(of: key)
         try queue.write { db in
             try db.execute(
-                sql: "INSERT OR REPLACE INTO entries (layer, key, real_rel, is_dir, size) VALUES (?, ?, ?, ?, ?)",
-                arguments: [layer, PathKey.normalize(relativePath), relativePath, isDirectory, size]
+                sql: "INSERT OR REPLACE INTO entries (layer, key, parent_key, real_rel, is_dir, size) VALUES (?, ?, ?, ?, ?, ?)",
+                arguments: [layer, key, parent, relativePath, isDirectory, size]
             )
         }
     }
@@ -161,7 +192,8 @@ public final class PathIndex: Sendable {
             try db.inTransaction {
                 try db.execute(sql: """
                 DELETE FROM main.entries WHERE layer = :layer; DELETE FROM main.collisions WHERE layer = :layer;
-                INSERT INTO main.entries SELECT :layer, key, real_rel, is_dir, size FROM source.entries WHERE layer = :source;
+                INSERT INTO main.entries (layer, key, parent_key, real_rel, is_dir, size)
+                SELECT :layer, key, parent_key, real_rel, is_dir, size FROM source.entries WHERE layer = :source;
                 INSERT INTO main.collisions SELECT :layer, key, kept_real, dropped_real FROM source.collisions WHERE layer = :source;
                 """, arguments: ["layer": layer, "source": source])
                 return .commit
@@ -179,11 +211,11 @@ public final class PathIndex: Sendable {
             guard !batch.isEmpty else { return }
             try Task.checkCancellation()
             try queue.write { db in
+                let insertStmt = try db.cachedStatement(
+                    sql: "INSERT OR IGNORE INTO entries (layer, key, parent_key, real_rel, is_dir, size) VALUES (?, ?, ?, ?, ?, ?)"
+                )
                 for row in batch {
-                    try db.execute(
-                        sql: "INSERT OR IGNORE INTO entries (layer, key, real_rel, is_dir, size) VALUES (?, ?, ?, ?, ?)",
-                        arguments: [layer, row.key, row.real, row.isDir, row.size]
-                    )
+                    try insertStmt.execute(arguments: [layer, row.key, PathKey.parent(of: row.key), row.real, row.isDir, row.size])
                     if db.changesCount == 0, let kept = try String.fetchOne(
                         db,
                         sql: "SELECT real_rel FROM entries WHERE layer = ? AND key = ?",

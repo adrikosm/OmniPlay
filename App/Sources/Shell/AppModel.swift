@@ -63,8 +63,10 @@ final class AppModel {
     /// Something the running game went through that the player should hear about (a web page reloaded after its
     /// process died); the player screen shows it briefly and clears it.
     var runtimeNotice: String?
-    /// One input queue per key (nil for pointer, text and pad events).
-    @ObservationIgnored private var inputTails: [GameKey?: Task<Void, Never>] = [:]
+    /// Active runtime direct sink for synchronous, zero-hop input dispatch; cleared before teardown.
+    @ObservationIgnored private var inputSink: (any GameRuntime)?
+    /// Per-key pending release tasks for minimumPress on short touch taps.
+    @ObservationIgnored private var keyReleaseTasks: [GameKey: Task<Void, Never>] = [:]
     @ObservationIgnored private var keyDownAt: [GameKey: ContinuousClock.Instant] = [:]
     /// Games that already had their one automatic runtime fallback this launch (RUNTIME-007).
     @ObservationIgnored var fallbackTried: Set<GameID> = []
@@ -124,9 +126,10 @@ final class AppModel {
             }
             await registry.register(.init(
                 id: .web,
-                // KiriKiri plays in the web view through KrKr2 Web when this build carries it.
-                families: [.rpgMakerMV, .rpgMakerMZ, .html5, .unityWeb, .godotWeb, .flash] +
-                    (KiriKiriWeb.engineRoot() != nil ? [.kirikiri] : []),
+                // KiriKiri and Flash play in the web view when this build carries KrKr2 Web / Ruffle Web.
+                families: [.rpgMakerMV, .rpgMakerMZ, .html5, .unityWeb, .godotWeb] +
+                    (KiriKiriWeb.engineRoot() != nil ? [.kirikiri] : []) +
+                    (RuffleWeb.engineRoot() != nil ? [.flash] : []),
                 generations: [.mv, .mz],
                 version: "WebKit",
                 flags: [.saves, .persistentData, .screenshot],
@@ -147,7 +150,7 @@ final class AppModel {
             self.store = store
             phase = .ready
             reportUnfinishedSessions()
-            Task { await PhoneTesting.remindBeforeExpiry() }
+            Task { await PhoneTesting.refreshExpiryReminderIfOptedIn() }
             Task(priority: .utility) { await self.recheckLibrary(store: store) }
             pendingOpen = Self.consumeRelaunchRequest(paths: paths)
             #if DEBUG
@@ -230,12 +233,26 @@ final class AppModel {
         // Whatever the engine cannot decode is converted first; the runtime gets the old names mapped onto the new.
         let original = LayerSetBuilder.forGame(descriptor, paths: paths).first { $0.tier == .original }?.root
             ?? paths.tier(.original, for: record.id)
-        let media = await prepareMedia(
+        let saves = SaveLocation.forGame(record.id, paths: paths)
+        let identityHash = descriptor.identityHash
+        let retentionKeep = SaveVault.retention(from: descriptor.profile.overrides)
+        // Overlap media prep with save snapshot so warm launches don't serialize independent disk passes.
+        async let mediaResult = prepareMedia(
             for: record.id,
             runtime: resolution.selectedRuntime,
             gameRoot: original,
             indexURL: paths.game(record.id).appending(path: "index.sqlite")
         )
+        async let snapshotTask: Void = Task.detached(priority: .userInitiated) {
+            guard SaveVault.hasContent(saves) else { return }
+            if !SaveVault.matchesLatestSnapshot(location: saves, origin: .beforeLaunch) {
+                _ = try? await SaveVault.snapshot(location: saves, identityHash: identityHash, reason: .beforeLaunch)
+            }
+            Task.detached(priority: .utility) {
+                SaveVault.prune(location: saves, keep: retentionKeep)
+            }
+        }.value
+        let media = await mediaResult
         try Task.checkCancellation()
         if mediaCancel.isSet {
             throw CancellationError()
@@ -247,6 +264,7 @@ final class AppModel {
         await prepareMods(for: descriptor, gameRoot: original)
         try Task.checkCancellation()
         await prepareTranslations(for: descriptor.id, profile: &descriptor.profile)
+        await snapshotTask
         try Task.checkCancellation()
         let configuration = RuntimeConfiguration.forGame(
             descriptor, paths: paths, profile: descriptor.profile,
@@ -259,24 +277,37 @@ final class AppModel {
             MIDISoundFont.notice(for: descriptor, paths: paths),
             media.failed > 0 ? "\(media.failed) media files could not be converted; the session log says why." : nil,
         ].compactMap(\.self).first
-        let saves = SaveLocation.forGame(record.id, paths: paths)
-        if SaveVault.hasContent(saves) {
-            _ = try? await SaveVault.snapshot(location: saves, identityHash: descriptor.identityHash, reason: .beforeLaunch)
-            SaveVault.prune(location: saves, keep: SaveVault.retention(from: descriptor.profile.overrides))
-        }
         try Task.checkCancellation()
         OPLog.beginSession(configuration.sessionID, directory: configuration.logDirectory)
+        OPLog.activeSession = configuration.sessionID
+        let mem = MemoryProbe.sample(label: "session-start")
+        let availMB = mem.availableBytes.map { $0 / (1024 * 1024) } ?? 0
+        let footprintMB = mem.footprintBytes.map { $0 / (1024 * 1024) } ?? 0
+        let modsCount = configuration.layers.filter { $0.name.hasPrefix("overrides/mods/") }.count
+        let transCount = configuration.layers.filter { $0.name.hasPrefix("overrides/translations/") }.count
+        let osVer = ProcessInfo.processInfo.operatingSystemVersionString
+        let appVer = Bundle.main.version
+        let appBuild = Bundle.main.build
+        let runtimeName = resolution.selectedRuntime.map { String(describing: $0) } ?? "none"
+        OPLog.log(
+            .runtime,
+            .info,
+            "session-start game=\(record.id.rawValue) runtime=\(runtimeName) app=\(appVer)(\(appBuild)) os=\(osVer) ramAvailMB=\(availMB) footprintMB=\(footprintMB) overrides=\(descriptor.profile.overrides.count) mods=\(modsCount) translations=\(transCount)",
+            session: configuration.sessionID
+        )
         sessionLog = configuration.logDirectory.appending(path: "host.log")
         let session: ActiveSession
         do {
             session = try await coordinator.launch(request, host: host)
             try Task.checkCancellation()
         } catch {
+            OPLog.activeSession = nil
             await OPLog.endSession(configuration.sessionID)
             throw error
         }
         playing = descriptor
         isPaused = false
+        inputSink = await coordinator.inputSink
         await startLiveTranslation(descriptor)
         if let inspector = await coordinator.stateInspector, !Task.isCancelled {
             let identity = descriptor.identityHash
@@ -304,8 +335,9 @@ final class AppModel {
         cancelMediaPreparation()
         playTask?.cancel()
         inputGeneration = UUID()
-        inputTails.values.forEach { $0.cancel() }
-        inputTails.removeAll()
+        inputSink = nil
+        keyReleaseTasks.values.forEach { $0.cancel() }
+        keyReleaseTasks.removeAll()
         keyDownAt.removeAll()
         tools?.stop()
         tools = nil
@@ -351,34 +383,37 @@ final class AppModel {
         }
     }
 
-    /// Each key's events reach the engine in the order they happened, and no press is shorter than `minimumPress`:
-    /// engines read keys once per frame, so a quick thumb tap whose down and up land between two reads was lost. Every
-    /// key has its own queue, so only that key's release waits; other keys and the D-pad's next direction go at once.
+    /// Dispatches input synchronously to the active runtime on `@MainActor` (0 actor hops, 0 Tasks for moves/clicks/
+    /// text/keyDown). Only short virtual-button releases shorter than `minimumPress` defer via one cancellable timer;
+    /// if the same key goes down again first, the pending release flushes immediately so fast repeats never stall.
     func send(_ event: GameInputEvent) {
-        guard let coordinator, playing != nil, stopTask == nil else { return }
-        let generation = inputGeneration
-        var wait: Duration = .zero
-        var key: GameKey?
+        guard let sink = inputSink, playing != nil, stopTask == nil else { return }
         switch event {
         case let .keyDown(down):
-            key = down
+            if let pending = keyReleaseTasks.removeValue(forKey: down) {
+                pending.cancel()
+                sink.send(.keyUp(down))
+            }
             keyDownAt[down] = .now
+            sink.send(event)
         case let .keyUp(up):
-            key = up
             if let at = keyDownAt.removeValue(forKey: up) {
-                wait = Self.minimumPress - (ContinuousClock.now - at)
+                let remaining = Self.minimumPress - (ContinuousClock.now - at)
+                if remaining > .zero {
+                    let generation = inputGeneration
+                    keyReleaseTasks[up]?.cancel()
+                    keyReleaseTasks[up] = Task { @MainActor [weak self] in
+                        do { try await Task.sleep(for: remaining) } catch { return }
+                        guard let self, generation == self.inputGeneration else { return }
+                        self.keyReleaseTasks.removeValue(forKey: up)
+                        self.inputSink?.send(.keyUp(up))
+                    }
+                    return
+                }
             }
-        default: break
-        }
-        let previous = inputTails[key]
-        inputTails[key] = Task {
-            await previous?.value
-            guard !Task.isCancelled, generation == inputGeneration else { return }
-            if wait > .zero {
-                do { try await Task.sleep(for: wait) } catch { return }
-            }
-            guard generation == inputGeneration else { return }
-            await coordinator.send(event)
+            sink.send(event)
+        default:
+            sink.send(event)
         }
     }
 

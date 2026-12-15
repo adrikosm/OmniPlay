@@ -49,6 +49,7 @@ typedef struct {
 extern void SDL_SetMainReady(void);
 extern void SDL_iPhoneSetEventPump(int enabled);
 extern SDL_Window *SDL_GetWindowFromID(uint32_t id);
+extern void SDL_HideWindow(SDL_Window *window);
 extern int SDL_GetWindowWMInfo(SDL_Window *window, SDL_SysWMinfo *info);
 extern void SDL_OnApplicationWillResignActive(void);
 extern void SDL_OnApplicationDidEnterBackground(void);
@@ -100,7 +101,12 @@ OP_EXPORT int op_renpy_run(int argc, char **argv) {
     return rc;
 }
 
-OP_EXPORT void op_renpy_request(int value) { atomic_store(&command, value); }
+OP_EXPORT void op_renpy_request(int value) {
+    atomic_store(&command, value);
+    if (value == OP_RENPY_COMMAND_RUN) {
+        CFRunLoopStop(CFRunLoopGetMain());
+    }
+}
 OP_EXPORT int op_renpy_command(void) { return atomic_load(&command); }
 OP_EXPORT void op_renpy_set_status(int value) { atomic_store(&status, value); }
 OP_EXPORT int op_renpy_status(void) { return atomic_load(&status); }
@@ -151,13 +157,35 @@ OP_EXPORT void op_renpy_state_reply(const char *json) {
 // Drops an unanswered request (the host timed out) and hands its context back for the host to release.
 OP_EXPORT void *op_renpy_state_cancel(void) { return state_clear(); }
 
+OP_EXPORT void *op_renpy_state_cancel_for(void *expected) {
+    if (!expected || state_context != expected) return NULL;
+    return state_clear();
+}
+
 OP_EXPORT void op_renpy_idle(double seconds) {
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, true);
     while (CFRunLoopRunInMode(CFSTR("UITrackingRunLoopMode"), 0, true) == kCFRunLoopRunHandledSource) {}
 }
 
+OP_EXPORT void op_renpy_park(void) {
+    while (atomic_load(&command) != OP_RENPY_COMMAND_RUN) {
+        atomic_store(&status, OP_RENPY_STATUS_PARKED);
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 60.0, false);
+    }
+}
+
 // SDL numbers windows from a counter that only goes up, so each game switch's window is newer than the last one found.
 static uint32_t last_window_id = 1;
+
+OP_EXPORT void op_renpy_hide_window(void) {
+    for (uint32_t id = last_window_id + 64; id >= last_window_id; id--) {
+        SDL_Window *window = SDL_GetWindowFromID(id);
+        if (window) {
+            SDL_HideWindow(window);
+            return;
+        }
+    }
+}
 
 OP_EXPORT void *op_renpy_window(void) {
     // Newest first, from the last window found: during a switch the new window wins over the old one.

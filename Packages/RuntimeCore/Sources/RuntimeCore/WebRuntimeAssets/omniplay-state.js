@@ -347,11 +347,19 @@
   // after the web process died, so play goes on from there instead of the title. A snapshot is the engine's own save
   // contents, taken only while the player stands on the map with nothing running, so it loads like a normal save.
   // The fields onBeforeSave would set are set by hand: plugins hook onBeforeSave for real saves (notices, counters).
+  var lastSnapshotSig = null;
   window.__omniplaySnapshot = function () {
     try {
       if (!ready() || typeof JsonEx === 'undefined' || typeof Scene_Map === 'undefined') return null;
       if (!(SceneManager._scene instanceof Scene_Map) || SceneManager.isSceneChanging() || $gameMap.isEventRunning() ||
           $gameMessage.isBusy() || $gamePlayer.isMoving() || $gamePlayer.isTransferring()) return null;
+      // Cheap dirty signature so idle standing on a map never pays a full JsonEx.stringify stall.
+      var hpSum = 0;
+      var members = $gameParty.members();
+      for (var i = 0; i < members.length; i++) hpSum += (members[i].hp | 0) + ((members[i].mp | 0) << 1);
+      var sig = [$gameMap.mapId(), $gamePlayer.x, $gamePlayer.y, $gameParty.steps(), $gameParty.gold(), hpSum].join('|');
+      if (sig === lastSnapshotSig) return null;
+      lastSnapshotSig = sig;
       $gameSystem._versionId = $dataSystem.versionId;
       $gameSystem._framesOnSave = Graphics.frameCount;
       if (typeof SceneManager.frameCount === 'function') $gameSystem._sceneFramesOnSave = SceneManager.frameCount();

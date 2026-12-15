@@ -3,6 +3,7 @@
 #include "op_godot3.h"
 
 #include "core/engine.h"
+#include "core/message_queue.h"
 #include "core/os/input.h"
 #include "core/os/input_event.h"
 #include "core/os/keyboard.h"
@@ -10,6 +11,9 @@
 #include "core/version.h"
 #include "main/main.h"
 #include "platform/iphone/os_iphone.h"
+#include "scene/main/scene_tree.h"
+#include "scene/main/viewport.h"
+#include "servers/visual_server.h"
 #import "platform/iphone/app_delegate.h"
 #import "platform/iphone/godot_view.h"
 #import "platform/iphone/view_controller.h"
@@ -18,11 +22,11 @@
 
 #include <atomic>
 
+#define OP_GODOT3
+#include "../../../godot/modules/omniplay/op_godot_pc.inc" // shared with Godot 4
 #include "op_godot3_state.inc"
 
 #define OP_EXPORT extern "C" __attribute__((visibility("default")))
-
-extern int iphone_main(int, char **, String, String);
 
 @interface AppDelegate (OmniPlay)
 - (void)createViewController; // implemented in app_delegate.mm, not declared in its header
@@ -42,7 +46,9 @@ OP_EXPORT const char *op_godot3_version(void) { return VERSION_FULL_CONFIG; }
 OP_EXPORT int op_godot3_setup(int argc, char **argv, const char *user_dir, const char *cache_dir) {
 	if (status != OP_GODOT3_STATUS_IDLE)
 		return ERR_ALREADY_IN_USE;
-	int err = iphone_main(argc, argv, String::utf8(user_dir ? user_dir : ""), String::utf8(cache_dir ? cache_dir : ""));
+	op_files::configure_from(argc, argv, user_dir);
+	new OmniPlayPC<OSIPhone>(String::utf8(user_dir ? user_dir : ""), String::utf8(cache_dir ? cache_dir : "")); // OS::get_singleton()
+	int err = Main::setup(argv[0], argc - 1, &argv[1], false);
 	status = err == 0 ? OP_GODOT3_STATUS_SET_UP : OP_GODOT3_STATUS_FAILED;
 	if (err == 0) {
 		// Desktop exports carry only S3TC textures, remapped under the "s3tc" feature, which Godot 3 never reports on
@@ -76,6 +82,7 @@ OP_EXPORT void op_godot3_request(int command) {
 	case OP_GODOT3_COMMAND_PAUSE:
 		if (status == OP_GODOT3_STATUS_RUNNING) {
 			os->on_focus_out();
+			op_close::flush();
 			[view stopRendering];
 			status = OP_GODOT3_STATUS_PAUSED;
 		}
@@ -91,12 +98,35 @@ OP_EXPORT void op_godot3_request(int command) {
 			status = OP_GODOT3_STATUS_RUNNING;
 		}
 		break;
-	case OP_GODOT3_COMMAND_STOP:
-		// As in Godot 4: send what iOS sends on backgrounding (NOTIFICATION_APP_PAUSED, where games save).
+	case OP_GODOT3_COMMAND_ABANDON:
+		// The engine crashed: only what backgrounding does, nothing that runs more of the game.
 		if (status == OP_GODOT3_STATUS_RUNNING || status == OP_GODOT3_STATUS_PAUSED) {
 			os->on_enter_background();
 			[view stopRendering];
 			status = OP_GODOT3_STATUS_STOPPED;
+		}
+		break;
+	case OP_GODOT3_COMMAND_CLOSE:
+		if (status == OP_GODOT3_STATUS_RUNNING || status == OP_GODOT3_STATUS_PAUSED) {
+			status = OP_GODOT3_STATUS_RUNNING;
+			[view startRendering]; // the game may need frames to finish its save
+			op_close::ask();
+		}
+		break;
+	case OP_GODOT3_COMMAND_STOP:
+		if (status == OP_GODOT3_STATUS_RUNNING || status == OP_GODOT3_STATUS_PAUSED) {
+			op_close::flush();
+			os->on_enter_background();
+			op_close::flush();
+			[view stopRendering];
+			status = OP_GODOT3_STATUS_STOPPED;
+			op_close::leave_tree();
+		}
+		break;
+	case OP_GODOT3_COMMAND_TERMINATE:
+		if (status == OP_GODOT3_STATUS_RUNNING || status == OP_GODOT3_STATUS_PAUSED) {
+			op_close::run_out(os);
+			op_godot3_request(OP_GODOT3_COMMAND_STOP);
 		}
 		break;
 	default:
@@ -122,6 +152,13 @@ OP_EXPORT void op_godot3_key(const char *name, int pressed) {
 	event->set_scancode(key);
 	event->set_physical_scancode(key);
 	event->set_pressed(pressed != 0);
+	if (pressed != 0) {
+		if (strcmp(name, "Space") == 0) {
+			event->set_unicode(' ');
+		} else if (name[0] && !name[1] && (unsigned char)name[0] >= 32 && (unsigned char)name[0] < 127) {
+			event->set_unicode((uint32_t)(unsigned char)name[0]);
+		}
+	}
 	Input::get_singleton()->parse_input_event(event);
 }
 
@@ -133,6 +170,7 @@ OP_EXPORT void op_godot3_app_event(int event) {
 	case 0: os->on_focus_out(); break;
 	case 1:
 		os->on_enter_background();
+		op_close::flush();
 		resume_owed = status == OP_GODOT3_STATUS_PAUSED;
 		break;
 	// Paused from the menu: leave the engine asleep; on_exit_background would restart rendering.

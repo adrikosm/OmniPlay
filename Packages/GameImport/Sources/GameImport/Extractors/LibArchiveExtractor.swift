@@ -32,6 +32,10 @@ public struct LibArchiveExtractor: Sendable {
     /// Headers only: sums declared sizes for the disk precheck and reports encryption and name problems.
     /// `offset` reads the archive appended to a Windows executable in place.
     public func preflight(_ url: URL, hdrcharset: String? = nil, offset: Int64 = 0, passphrase: String? = nil) throws -> ArchivePreflight {
+        if offset == 0, passphrase == nil, hdrcharset == nil,
+           let fast = try ParallelZipExtractor.tryPreflight(url, limits: limits) {
+            return fast
+        }
         let a = try open(url, hdrcharset: hdrcharset, passphrase: passphrase, offset: offset)
         defer { archive_read_free(a) }
         var result = ArchivePreflight()
@@ -46,7 +50,7 @@ public struct LibArchiveExtractor: Sendable {
             if r == ARCHIVE_WARN {
                 OPLog.log(.importer, .default, "libarchive: \(errorString(a))")
             } else if r != ARCHIVE_OK {
-                throw ExtractionError.entry(path: "(header)", message: errorString(a))
+                throw Self.classify(errorString(a), path: "(header)")
             }
             guard let entry else { continue }
             result.entries += 1
@@ -73,7 +77,7 @@ public struct LibArchiveExtractor: Sendable {
                 result.links.append(archive_entry_pathname_utf8(entry).map { String(cString: $0) } ?? "(unnamed entry)")
             }
             if result.entries > limits.maxEntries {
-                break
+                throw SafetyViolation(rule: .entryCount, detail: "more than \(limits.maxEntries) entries")
             }
         }
         if archive_read_has_encrypted_entries(a) > 0 {
@@ -92,12 +96,17 @@ public struct LibArchiveExtractor: Sendable {
         offset: Int64 = 0,
         progress: (@Sendable (Int64, String) -> Void)? = nil
     ) throws -> RunningTotals {
+        if offset == 0, passphrase == nil, hdrcharset == nil,
+           let fast = try ParallelZipExtractor.tryExtract(url, to: destination, limits: limits, progress: progress) {
+            return fast
+        }
         let sourceBytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map { Int64($0) - offset }
         let a = try open(url, hdrcharset: hdrcharset, passphrase: passphrase, offset: offset)
         defer { archive_read_free(a) }
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         let validator = EntryValidator(limits: limits)
         var totals = RunningTotals()
+        var createdDirs = Set<String>()
         var entry: OpaquePointer?
         while true {
             try Task.checkCancellation()
@@ -121,38 +130,48 @@ public struct LibArchiveExtractor: Sendable {
                 )
             }
             let declared: Int64? = archive_entry_size_is_set(entry) != 0 ? Int64(archive_entry_size(entry)) : nil
-            let header = ArchiveEntryHeader(path: rawPath, kind: Self.kind(archive_entry_filetype(entry)), declaredSize: declared)
+            let kind: ArchiveEntryHeader.Kind = archive_entry_hardlink(entry) != nil
+                ? .hardlink
+                : Self.kind(archive_entry_filetype(entry))
+            let header = ArchiveEntryHeader(path: rawPath, kind: kind, declaredSize: declared)
             switch validator.validate(header, running: &totals) {
             case let .reject(v): throw v
             case .skip: archive_read_data_skip(a)
             case let .extract(rel):
                 let target = destination.appending(path: rel)
                 if header.kind == .directory {
-                    try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+                    if createdDirs.insert(rel).inserted {
+                        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+                    }
                     continue
                 }
-                if FileManager.default.fileExists(atPath: target.path(percentEncoded: false)) {
-                    OPLog.log(.importer, .default, "duplicate entry \(rel): keeping the first")
-                    // Its size is not on disk; the audit compares declared with written bytes (CAB and RAR do the same).
-                    totals.declaredBytes -= header.declaredSize ?? 0
-                    totals.skipped += 1
-                    archive_read_data_skip(a)
-                    continue
+                if let slash = rel.lastIndex(of: "/") {
+                    let parent = String(rel[..<slash])
+                    if createdDirs.insert(parent).inserted {
+                        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    }
                 }
-                try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                // Open exclusively so duplicate checks and symlink refusal are atomic (no redundant fileExists stat).
+                let fd = Darwin.open(target.path(percentEncoded: false), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o644)
+                if fd < 0 {
+                    if errno == EEXIST {
+                        OPLog.log(.importer, .default, "duplicate entry \(rel): keeping the first")
+                        totals.declaredBytes -= header.declaredSize ?? 0
+                        totals.skipped += 1
+                        archive_read_data_skip(a)
+                        continue
+                    }
+                    throw ExtractionError.write(path: rel, errno: errno)
+                }
                 // The running limits are judged per block, so one huge zero entry stops near the ratio floor, not at 16 GiB.
                 var running = totals
                 let before = totals.writtenBytes
-                totals.writtenBytes += try writeEntry(a, to: target, declared: header.declaredSize, path: rel) { written in
+                let mtime = archive_entry_mtime(entry)
+                totals.writtenBytes += try writeEntry(a, fd: fd, target: target, declared: header.declaredSize, path: rel, mtime: mtime) { written in
                     running.writtenBytes = before + written
                     // Per block, so one multi-gigabyte entry does not hold the bar still (the caller throttles).
                     progress?(running.writtenBytes, rel)
                     return validator.checkWritten(running, sourceBytes: sourceBytes)
-                }
-                let mtime = archive_entry_mtime(entry)
-                if mtime > 0 {
-                    let date = Date(timeIntervalSince1970: TimeInterval(mtime))
-                    try? FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: target.path(percentEncoded: false))
                 }
                 progress?(totals.writtenBytes, rel)
             }
@@ -187,7 +206,7 @@ public struct LibArchiveExtractor: Sendable {
         }
         let opened: Int32
         if offset == 0 {
-            opened = archive_read_open_filename(a, url.path(percentEncoded: false), 64 << 10)
+            opened = archive_read_open_filename(a, url.path(percentEncoded: false), 1 << 20)
         } else {
             guard let client = ArchiveWindow(url: url, offset: offset)
             else { archive_read_free(a); throw ExtractionError.open("cannot open \(url.lastPathComponent)") }
@@ -213,13 +232,13 @@ public struct LibArchiveExtractor: Sendable {
     /// Streams one entry's blocks to disk. Blocks are libarchive's buffers written in place with `pwrite`.
     private func writeEntry(
         _ a: OpaquePointer,
-        to target: URL,
+        fd: Int32,
+        target: URL,
         declared: Int64?,
         path: String,
+        mtime: time_t,
         check: (Int64) -> SafetyViolation?
     ) throws -> Int64 {
-        let fd = Darwin.open(target.path(percentEncoded: false), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o644)
-        guard fd >= 0 else { throw ExtractionError.write(path: path, errno: errno) }
         defer { close(fd) }
         var written: Int64 = 0
         var buffer: UnsafeRawPointer?
@@ -256,6 +275,10 @@ public struct LibArchiveExtractor: Sendable {
             if let v = check(written) {
                 throw v
             }
+        }
+        if mtime > 0 {
+            var tv = [timeval(tv_sec: mtime, tv_usec: 0), timeval(tv_sec: mtime, tv_usec: 0)]
+            futimes(fd, &tv)
         }
         return written
     }

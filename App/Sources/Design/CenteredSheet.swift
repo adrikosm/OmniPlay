@@ -19,11 +19,14 @@ struct CenteredSheet<Content: View>: View {
                 .onTapGesture { close() }
                 .accessibilityHidden(true)
             if shown {
-                ScrollView {
-                    content(close).padding(22)
+                ViewThatFits(in: .vertical) {
+                    content(close).padding(18)
+                    ScrollView {
+                        content(close).padding(18)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .scrollDismissesKeyboard(.interactively)
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: width)
                 .glass(radius: Theme.sheetRadius, heavy: true)
                 .shadow(color: .black.opacity(0.4), radius: 30, y: 12)
@@ -36,13 +39,27 @@ struct CenteredSheet<Content: View>: View {
     }
 
     private func close() {
-        withAnimation(Theme.quick) { shown = false } completion: {
+        withAnimation(Theme.motion(Theme.quick, reduce: reduceMotion)) { shown = false } completion: {
             withTransaction(\.disablesAnimations, true) { isPresented = false }
         }
     }
 }
 
 extension View {
+    /// Adds a Done button above numeric or text keyboards so users are never stuck without a Return key.
+    func keyboardDoneToolbar(onDone: @escaping () -> Void = {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }) -> some View {
+        toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done", action: onDone)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+            }
+        }
+    }
+
     func centeredSheet(
         isPresented: Binding<Bool>,
         width: CGFloat = 440,
@@ -68,6 +85,7 @@ struct SheetHeader: View {
             Button(action: close) { Image(systemName: "xmark").font(.system(size: 13, weight: .bold)) }
                 .buttonStyle(.round(32))
                 .frame(width: 44, height: 44)
+                .padding(.trailing, -6)
                 .accessibilityLabel("Close")
         }
     }
@@ -79,6 +97,7 @@ struct RadioRow: View {
     var subtitle: String?
     let selected: Bool
     let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button(action: action) {
@@ -100,12 +119,12 @@ struct RadioRow: View {
             }
             .padding(.horizontal, 14)
             .frame(maxWidth: .infinity, minHeight: 56)
-            .background(selected ? Theme.fill : .clear, in: .rect(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.separator, lineWidth: selected ? 0 : 0.5))
+            .background(selected ? Theme.fill : .clear, in: .rect(cornerRadius: Theme.fieldRadius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Theme.fieldRadius, style: .continuous).strokeBorder(Theme.separator, lineWidth: selected ? 0 : 0.5))
             .contentShape(.rect)
         }
         .buttonStyle(PressButtonStyle(scale: 0.98))
-        .animation(Theme.snap, value: selected)
+        .animation(Theme.motion(Theme.snap, reduce: reduceMotion), value: selected)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

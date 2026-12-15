@@ -23,7 +23,8 @@ extension AppModel {
         for record: GameRecord,
         snapshot: DetectionSnapshot,
         failure: FailureCategory,
-        elapsed: Duration
+        elapsed: Duration,
+        introReached: Bool = false
     ) async -> RuntimeIdentifier? {
         let resolution = await freshResolution(for: record, snapshot: snapshot)
         let spent = spentSlots
@@ -34,7 +35,7 @@ extension AppModel {
             }
         }
         guard let candidate = FallbackPolicy.decide(
-            failure: failure, elapsed: elapsed, resolution: resolution,
+            failure: failure, elapsed: elapsed, introReached: introReached, resolution: resolution,
             alreadyTried: fallbackTried.contains(record.id),
             available: { available.contains($0) },
             slotFree: { !spent.contains($0) }

@@ -56,6 +56,7 @@ public enum LazyDirectoryWalker {
         private let failure = WalkFailure()
         private let rootPath: String
         private static let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .isSymbolicLinkKey]
+        private static let keySet: Set<URLResourceKey> = Set(keys)
 
         public init(root: URL, skipHidden: Bool = true) throws {
             let failure = failure
@@ -75,7 +76,7 @@ public enum LazyDirectoryWalker {
                 }
                 return nil
             }
-            let values = try url.resourceValues(forKeys: Set(Self.keys))
+            let values = try url.resourceValues(forKeys: Self.keySet)
             let isLink = values.isSymbolicLink ?? false
             let isDir = (values.isDirectory ?? false) && !isLink
             var rel = url.standardizedFileURL.path(percentEncoded: false)

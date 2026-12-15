@@ -38,7 +38,7 @@ struct PillButtonStyle: ButtonStyle {
         return switch kind {
         case .accent, .primary: Theme.canvas
         case .secondary: Theme.textPrimary
-        case .destructive: Theme.danger
+        case .destructive: Theme.dangerText
         }
     }
 
@@ -147,6 +147,8 @@ struct GlassSegmentBar<Value: Hashable>: View {
     var counts: [Value: Int] = [:]
     /// Stretch the segments across the available width (side panels) instead of hugging their titles.
     var fill = false
+    /// Omit outer glass chrome when nested inside an existing glass card/sheet.
+    var embedded = false
     @Namespace private var pill
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -185,8 +187,22 @@ struct GlassSegmentBar<Value: Hashable>: View {
         }
         .padding(.horizontal, 4)
         .background(Theme.edge.opacity(0.075), in: .rect(cornerRadius: 12, style: .continuous))
-        .glass(radius: 12)
+        .modifier(OptionalGlass(enabled: !embedded, radius: 12))
         .sensoryFeedback(.selection, trigger: selection)
+    }
+}
+
+private struct OptionalGlass: ViewModifier {
+    let enabled: Bool
+    let radius: CGFloat
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content.glass(radius: radius)
+        } else {
+            content
+        }
     }
 }
 
@@ -198,14 +214,12 @@ struct InfoPill: View {
     var icon: String?
 
     var body: some View {
-        Label {
-            Text(text)
-        } icon: {
+        HStack(spacing: Theme.s2) {
             if let icon {
-                Image(systemName: icon)
+                Image(systemName: icon).imageScale(.small).accessibilityHidden(true)
             }
+            Text(text)
         }
-        .labelStyle(PillLabelStyle())
         .font(.footnote.weight(.medium))
         .foregroundStyle(Theme.textPrimary)
         .padding(.horizontal, 12)

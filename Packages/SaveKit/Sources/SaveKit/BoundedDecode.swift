@@ -3,15 +3,24 @@ import Foundation
 
 /// Decoders that never produce more than a fixed number of bytes, for sniffing save contents safely.
 public enum BoundedDecode {
-    /// Inflates a zlib stream (`78 xx` header) or raw deflate data into at most `limit` bytes.
+    /// Inflates a zlib stream (`78 xx` header) or raw deflate data into at most `limit` bytes using streaming
+    /// `compression_stream`, so saves whose uncompressed payload exceeds `limit` still decode their prefix cleanly.
     public static func inflate(_ data: Data, zlibHeader: Bool, limit: Int = 64 << 10) -> Data? {
         let payload = zlibHeader ? data.dropFirst(2) : data[...]
-        guard !payload.isEmpty else { return nil }
+        guard !payload.isEmpty, limit > 0 else { return nil }
         var out = Data(count: limit)
-        let written = out.withUnsafeMutableBytes { dst -> Int in
-            payload.withUnsafeBytes { src -> Int in
-                guard let d = dst.baseAddress, let s = src.baseAddress else { return 0 }
-                return compression_decode_buffer(d, limit, s, payload.count, nil, COMPRESSION_ZLIB)
+        let written: Int = out.withUnsafeMutableBytes { dst in
+            payload.withUnsafeBytes { src in
+                guard let d = dst.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                      let s = src.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return 0 }
+                var stream = compression_stream(dst_ptr: d, dst_size: limit, src_ptr: s, src_size: payload.count, state: nil)
+                guard compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else {
+                    return 0
+                }
+                defer { compression_stream_destroy(&stream) }
+                let status = compression_stream_process(&stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
+                guard status == COMPRESSION_STATUS_OK || status == COMPRESSION_STATUS_END else { return 0 }
+                return limit - stream.dst_size
             }
         }
         guard written > 0 else { return nil }

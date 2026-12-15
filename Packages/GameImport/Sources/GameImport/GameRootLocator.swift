@@ -109,7 +109,8 @@ public enum GameRootLocator {
                 marked = markerDirectories.contains(name)
                 return marked ? .stop : .continue
             }
-            marked = markerFiles.contains(name) || entry.url.pathExtension.lowercased() == "pck"
+            let ext = entry.url.pathExtension.lowercased()
+            marked = markerFiles.contains(name) || ext == "pck" || ext == "swf"
             files.append(entry.url)
             return marked || files.count > 3 ? .stop : .continue
         }
@@ -226,8 +227,10 @@ public enum GameRootLocator {
 
     static func hasMarker(_ dir: URL) -> Bool {
         guard let (dirs, files) = try? shallow(dir) else { return false }
-        if files
-            .contains(where: { markerFiles.contains($0.lastPathComponent.lowercased()) || $0.pathExtension.lowercased() == "pck" }) {
+        if files.contains(where: {
+            let ext = $0.pathExtension.lowercased()
+            return markerFiles.contains($0.lastPathComponent.lowercased()) || ext == "pck" || ext == "swf"
+        }) {
             return true
         }
         return dirs.contains { markerDirectories.contains($0.lastPathComponent.lowercased()) }

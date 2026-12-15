@@ -10,6 +10,9 @@
 #include "scene/main/viewport.h"
 
 #include <cmath>
+#include <deque>
+#include <unordered_set>
+#include <utility>
 
 namespace op_state {
 
@@ -374,11 +377,165 @@ static Dictionary get(const Dictionary &target) {
 	return reply;
 }
 
+static bool matches_value(const Variant &v, const String &q) {
+	switch (v.get_type()) {
+	case Variant::BOOL:
+		return bool(v) ? (q == "true" || q == "on") : (q == "false" || q == "off");
+	case Variant::INT: {
+		String clean = q.replace(",", "");
+		return clean == String::num_int64(int64_t(v));
+	}
+	case Variant::REAL: {
+		if (!q.is_valid_float())
+			return false;
+		return std::fabs(double(v) - q.to_double()) < 1e-6;
+	}
+	case Variant::STRING:
+		return String(v).to_lower().find(q) >= 0;
+	default:
+		return false;
+	}
+}
+
+static Vector<std::pair<String, Variant>> members(const Variant &v) {
+	Vector<std::pair<String, Variant>> out;
+	if (v.get_type() == Variant::DICTIONARY) {
+		Dictionary d = v;
+		Array keys = d.keys();
+		int count = MIN(keys.size(), MAX_CHILDREN);
+		for (int i = 0; i < count; i++)
+			out.push_back(std::pair<String, Variant>(String(keys[i]), d[keys[i]]));
+	} else if (v.get_type() == Variant::ARRAY) {
+		Array a = v;
+		int count = MIN(a.size(), MAX_CHILDREN);
+		for (int i = 0; i < count; i++)
+			out.push_back(std::pair<String, Variant>(String::num_int64(i), a[i]));
+	} else if (Object *o = scripted_resource(v)) {
+		Vector<StringName> names = script_names(o);
+		for (int i = 0; i < names.size(); i++)
+			out.push_back(std::pair<String, Variant>(String(names[i]), o->get(names[i])));
+	}
+	return out;
+}
+
+static Dictionary children_of(const Dictionary &target, int offset, int size) {
+	Variant parent, value;
+	String key;
+	String root = target.get("root", "");
+	Array base_path = target.get("path", Array());
+	if (!resolve(root, base_path, parent, key) || !step(parent, key, value))
+		return failure("The game no longer has this value.");
+	Vector<std::pair<String, Variant>> kids = members(value);
+	Array entries;
+	for (int i = MAX(offset, 0); i < MIN(kids.size(), offset + size); i++) {
+		Array child_path = base_path.duplicate();
+		child_path.push_back(kids[i].first);
+		entries.push_back(entry(root, child_path, kids[i].first, kids[i].second));
+	}
+	Dictionary reply;
+	reply["entries"] = entries;
+	reply["hasMore"] = offset + size < kids.size();
+	reply["total"] = kids.size();
+	return reply;
+}
+
+static const void *container_identity(const Variant &v) {
+	if (v.get_type() == Variant::DICTIONARY) {
+		Dictionary d = v;
+		return d.id();
+	}
+	if (v.get_type() == Variant::ARRAY) {
+		Array a = v;
+		return a.id();
+	}
+	if (Object *o = scripted_resource(v))
+		return o;
+	return nullptr;
+}
+
+static Dictionary deep_search(const String &category, const String &query, bool names, bool values, int offset, int size) {
+	if (category != "store")
+		return failure("category not available here: " + category);
+	String q = query.strip_edges().to_lower();
+	if (q.empty())
+		return list(category, "", offset, size);
+	struct QueueItem {
+		String root;
+		Array path;
+		String label;
+		String name;
+		Variant value;
+		int depth;
+	};
+	std::deque<QueueItem> queue;
+	std::unordered_set<const void *> seen;
+	Array named, valued;
+	static const int MAX_DEPTH = 6;
+	static const int MAX_NODES = 4000;
+
+	Vector<Node *> nodes = roots();
+	for (int r = 0; r < nodes.size(); r++) {
+		String root_path = String(nodes[r]->get_path());
+		String node_name = String(nodes[r]->get_name());
+		Vector<StringName> snames = script_names(nodes[r]);
+		for (int i = 0; i < snames.size(); i++) {
+			Array path;
+			path.push_back(String(snames[i]));
+			String label = node_name + "." + String(snames[i]);
+			QueueItem item = { root_path, path, label, String(snames[i]), nodes[r]->get(snames[i]), 0 };
+			queue.push_back(item);
+		}
+	}
+
+	int visited = 0;
+	while (!queue.empty() && visited < MAX_NODES) {
+		QueueItem item = queue.front();
+		queue.pop_front();
+		visited++;
+		bool name_hit = names && (item.name.to_lower().find(q) >= 0 || (q.find(".") >= 0 && item.label.to_lower().find(q) >= 0));
+		if (name_hit) {
+			named.push_back(entry(item.root, item.path, item.label, item.value));
+		} else if (values && is_leaf(item.value) && matches_value(item.value, q)) {
+			valued.push_back(entry(item.root, item.path, item.label, item.value));
+		}
+		if (item.depth >= MAX_DEPTH || !is_container(item.value))
+			continue;
+		const void *cid = container_identity(item.value);
+		if (cid && !seen.insert(cid).second)
+			continue;
+		Vector<std::pair<String, Variant>> kids = members(item.value);
+		for (int i = 0; i < kids.size(); i++) {
+			Array child_path = item.path.duplicate();
+			child_path.push_back(kids[i].first);
+			QueueItem child = { item.root, child_path, item.label + "." + kids[i].first, kids[i].first, kids[i].second, item.depth + 1 };
+			queue.push_back(child);
+		}
+	}
+
+	Array combined;
+	for (int i = 0; i < named.size(); i++)
+		combined.push_back(named[i]);
+	for (int i = 0; i < valued.size(); i++)
+		combined.push_back(valued[i]);
+	Array page;
+	for (int i = MAX(offset, 0); i < MIN(combined.size(), offset + size); i++)
+		page.push_back(combined[i]);
+	Dictionary reply;
+	reply["entries"] = page;
+	reply["hasMore"] = offset + size < combined.size();
+	reply["total"] = combined.size();
+	return reply;
+}
+
 static Dictionary handle(const Dictionary &request) {
 	String op = request.get("op", "");
 	Dictionary target = request.get("target", Dictionary());
 	if (op == "list")
 		return list(request.get("category", ""), request.get("query", ""), int(request.get("offset", 0)), int(request.get("size", 200)));
+	if (op == "children")
+		return children_of(target, int(request.get("offset", 0)), int(request.get("size", 200)));
+	if (op == "search")
+		return deep_search(request.get("category", ""), request.get("query", ""), bool(request.get("names", true)), bool(request.get("values", true)), int(request.get("offset", 0)), int(request.get("size", 200)));
 	if (op == "get")
 		return get(target);
 	if (op == "set")

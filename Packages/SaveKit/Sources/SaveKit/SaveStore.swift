@@ -63,9 +63,9 @@ public enum AtomicFileWriter {
 
 /// Keys come from game scripts; only this shape reaches a file name.
 public enum SaveKey {
-    /// `^[A-Za-z0-9_.:-]{1,128}$`, written out so the check stays Sendable-safe.
+    /// `^[A-Za-z0-9_.:-]{1,128}$` without a leading dot, written out so the check stays Sendable-safe.
     public static func validate(_ key: String) -> String? {
-        guard (1 ... 128).contains(key.utf8.count),
+        guard (1 ... 128).contains(key.utf8.count), !key.hasPrefix("."),
               key.utf8
                   .allSatisfy({
                       (UInt8(ascii: "a") ... UInt8(ascii: "z")).contains($0) || (UInt8(ascii: "A") ... UInt8(ascii: "Z")).contains($0)
@@ -169,6 +169,42 @@ public enum SaveVault {
                     return true // Unreadable saves must still be rescued before deleting the game.
                 }
             }
+    }
+
+    /// Fast unchanged check: true when the newest snapshot with `origin` has the exact same set of
+    /// `(relativePath, size)` files as live saves and no live save was modified after the snapshot timestamp.
+    public static func matchesLatestSnapshot(location: SaveLocation, origin: SaveProvenance.Origin) -> Bool {
+        guard let latest = snapshots(location: location).first(where: { $0.manifest.provenance.origin == origin }) else {
+            return false
+        }
+        var expected: [String: Int64] = [:]
+        expected.reserveCapacity(latest.manifest.entries.count)
+        for entry in latest.manifest.entries {
+            expected[entry.relativePath] = entry.bytes
+        }
+        let cutoff = latest.manifest.timestamp
+        var matched = 0
+        for (dir, prefix) in [(location.slots, "slots"), (location.persistent, "persistent")] {
+            guard FileManager.default.fileExists(atPath: dir.path(percentEncoded: false)) else { continue }
+            var mismatch = false
+            try? LazyDirectoryWalker.walk(root: dir) { entry in
+                guard !entry.isDirectory else { return .continue }
+                let rel = "\(prefix)/\(entry.relativePath)"
+                guard let size = expected[rel], size == entry.fileSize else {
+                    mismatch = true
+                    return .stop
+                }
+                let mtime = (try? entry.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantFuture
+                if mtime > cutoff {
+                    mismatch = true
+                    return .stop
+                }
+                matched += 1
+                return .continue
+            }
+            if mismatch { return false }
+        }
+        return matched == expected.count
     }
 
     public static func snapshot(location: SaveLocation, identityHash: String, reason: SaveProvenance.Origin) async throws -> SaveSnapshot {

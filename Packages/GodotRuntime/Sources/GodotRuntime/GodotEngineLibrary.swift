@@ -35,8 +35,10 @@ public final class GodotEngineLibrary {
         }
     }
 
-    public enum Command: Int32 { case run = 0, pause = 1, stop = 2 }
-    public enum Status: Int32 { case idle = 0, setUp, running, paused, stopped, failed }
+    /// `close` asks the game to close and lets it run on to save, `stop` ends it there, `terminate` does both at once
+    /// because the app is ending, `abandon` is for an engine that crashed (`op_godot.h`).
+    public enum Command: Int32, Sendable { case run = 0, pause, stop, close, terminate, abandon }
+    public enum Status: Int32, Sendable { case idle = 0, setUp, running, paused, stopped, failed }
 
     public enum Failure: Error, CustomStringConvertible {
         case loadFailed(String)
@@ -140,15 +142,19 @@ public final class GodotEngineLibrary {
     public func setup(arguments: [String], userDirectory: URL, cacheDirectory: URL) throws {
         let api = try load()
         guard isAvailable else { throw Failure.alreadySpent }
-        // strdup'd and never freed: Godot keeps argv for the life of the process.
-        var argv = (["godot"] + arguments).map { strdup($0) } + [nil]
-        let code = api.setup(
-            Int32(argv.count - 1),
-            &argv,
-            userDirectory.path(percentEncoded: false),
-            cacheDirectory.path(percentEncoded: false)
-        )
+        // strdup'd and heap-allocated, never freed: Godot retains argv for the life of the process.
+        let argv = (["godot"] + arguments).map { strdup($0) } + [nil]
+        let buffer = UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>.allocate(capacity: argv.count)
+        buffer.initialize(from: argv, count: argv.count)
+        let code = api.setup(Int32(argv.count - 1), buffer, Self.folder(userDirectory), Self.folder(cacheDirectory))
         guard code == 0 else { throw Failure.setupFailed(code) }
+    }
+
+    /// Without the closing slash: Godot 4.5 and later compare folders with `user://` by prefix, and with it a game that
+    /// listed `user://` for its save files was shown the root of the disk.
+    private static func folder(_ url: URL) -> String {
+        let path = url.path(percentEncoded: false)
+        return path.hasSuffix("/") ? String(path.dropLast()) : path
     }
 
     /// Godot's view controller (Godot 4) or the window holding it (Godot 3); its display link finishes start-up and

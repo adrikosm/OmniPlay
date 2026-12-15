@@ -4,17 +4,12 @@ import GameCore
 /// Web builds: known engines get a sub-family and profile hints; anything with an index.html is generic HTML5.
 public struct WebEngineDetector: Detector {
     public let id = DetectorID.html5Web
-    public let version = 1
+    public let version = 2
     public init() {}
 
     public func probe(_ ctx: ScanContext, facts: StructureFacts) throws -> DetectorReport {
         var r = DetectorReport()
         guard let entry = facts.indexHTMLCandidates.first else {
-            if let swf = ctx.glob("*.swf", limit: 1).first {
-                r.claimFamily(.flash, 0.8)
-                r.add(id, .present(path: swf.realRel), 0.8, .fileName, "Flash movie; runs through Ruffle in WebKit")
-                r.partial.runtimeCandidates = [RuntimeCandidate(runtime: .web, confidence: 0.7, reason: "Ruffle inside WebKit")]
-            }
             return r
         }
         let index = ctx.text(entry, max: 2 << 20) ?? ""
@@ -36,7 +31,9 @@ public struct WebEngineDetector: Detector {
             }
         } else if facts.markers.contains(.pck), !ctx.glob("*.wasm", limit: 1).isEmpty {
             sub = Sub(name: "godotWeb", family: .godotWeb, confidence: 0.95); hints["godotAudioStream"] = "true"
-            if !ctx.glob("*.worker.js", limit: 1).isEmpty {
+            if !ctx.glob("*.worker.js", limit: 1).isEmpty
+                || !ctx.glob("*.audio*.worklet.js", limit: 1).isEmpty
+                || index.contains("SharedArrayBuffer") {
                 hints["coopCoep"] = "true"
             }
         } else if ctx.exists("c3runtime.js") || ctx.exists("c2runtime.js") || !ctx.glob("scripts/c3runtime.js", limit: 1).isEmpty {

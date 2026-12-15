@@ -10,12 +10,15 @@ struct SettingsView: View {
     /// Nil until the first walk finishes, so zero never stands in for "still counting".
     @State private var storage: StorageSummary?
     @State private var bundleURL: URL?
+    @State private var recentLogsURL: URL?
     @State private var exporting = false
+    @State private var exportingRecent = false
     @State private var exportError: String?
     @State private var footprint: UInt64 = 0
     @State private var everything: URL?
     @State private var testing: String?
     @AppStorage(AppModel.prepareBeforePlayKey) private var prepareMedia = true
+    @State private var expiryReminder = UserDefaults.standard.bool(forKey: PhoneTesting.expiryReminderKey)
 
     var body: some View {
         NavigationStack {
@@ -43,12 +46,12 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: Theme.s6) {
                         GlassSection(
                             "Support",
-                            footer: exportError ?? "A diagnostics bundle holds this session's log and memory samples. "
-                                + "It never includes game files or saves."
+                            footer: exportError ?? "Diagnostics bundles hold session logs and memory samples. "
+                                + "They never include game files or saves, though logs may contain game console text."
                         ) {
                             if let bundleURL {
                                 ShareLink(item: bundleURL) {
-                                    ListRow(icon: "square.and.arrow.up", title: "Share diagnostics bundle") { Chevron() }
+                                    ListRow(icon: "square.and.arrow.up", title: "Share diagnostics bundle")
                                 }
                                 .buttonStyle(.row)
                             } else {
@@ -56,17 +59,35 @@ struct SettingsView: View {
                                     ListRow(icon: "square.and.arrow.up", title: exporting ? "Exporting…" : "Export diagnostics") {
                                         if exporting {
                                             ProgressView().controlSize(.small)
-                                        } else {
-                                            Chevron()
                                         }
                                     }
                                 }
                                 .buttonStyle(.row)
                                 .disabled(exporting)
                             }
+                            if let recentLogsURL {
+                                ShareLink(item: recentLogsURL) {
+                                    ListRow(icon: "doc.zipper", title: "Share recent logs")
+                                }
+                                .buttonStyle(.row)
+                            } else {
+                                Button { exportRecentLogs() } label: {
+                                    ListRow(
+                                        icon: "doc.zipper",
+                                        title: exportingRecent ? "Bundling logs…" : "Export recent logs",
+                                        subtitle: "All recent sessions and crash logs in one ZIP"
+                                    ) {
+                                        if exportingRecent {
+                                            ProgressView().controlSize(.small)
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.row)
+                                .disabled(exportingRecent)
+                            }
                             if let everything {
                                 ShareLink(item: everything) {
-                                    ListRow(icon: "shippingbox", title: "Share the backup") { Chevron() }
+                                    ListRow(icon: "shippingbox", title: "Share the backup")
                                 }
                                 .buttonStyle(.row)
                             } else {
@@ -80,14 +101,18 @@ struct SettingsView: View {
                                 .buttonStyle(.row)
                                 .disabled(testing != nil)
                             }
-                            NavigationLink { LicencesView() } label: {
-                                ListRow(icon: "doc.text", title: "Licences") { Chevron() }
+                            NavigationLink { LicensesView() } label: {
+                                ListRow(icon: "doc.text", title: "Licenses") { Chevron() }
                             }
                             .buttonStyle(.row)
                         }
                         GlassSection("About") {
                             ListRow(title: "Version") { RowValue(text: "\(Bundle.main.version) (\(Bundle.main.build))") }
                             ListRow(title: "Memory in use") { RowValue(text: Int64(footprint).formatted(.byteCount(style: .memory))) }
+                            NavigationLink { LegalView() } label: {
+                                ListRow(icon: "hand.raised", title: "Privacy & legal") { Chevron() }
+                            }
+                            .buttonStyle(.row)
                             if let expiry = PhoneTesting.signingExpiry {
                                 // A Personal Team build stops opening after seven days; rebuilding keeps every game and save.
                                 ListRow(
@@ -95,6 +120,19 @@ struct SettingsView: View {
                                     subtitle: expiry < .now.addingTimeInterval(2 * 86400) ? "Rebuild from your Mac soon" : nil
                                 ) {
                                     RowValue(text: expiry.formatted(date: .abbreviated, time: .shortened))
+                                }
+                                ListRow(
+                                    title: "Remind a day before expiry",
+                                    subtitle: "Optional local notification before rebuilding is needed"
+                                ) {
+                                    Toggle("Remind a day before expiry", isOn: Binding(
+                                        get: { expiryReminder },
+                                        set: { want in
+                                            expiryReminder = want
+                                            Task { expiryReminder = await PhoneTesting.setExpiryReminder(enabled: want) }
+                                        }
+                                    ))
+                                    .labelsHidden()
                                 }
                             }
                         }
@@ -135,7 +173,7 @@ struct SettingsView: View {
 
     private var testingFooter: String {
         testing.map { $0 == "export" ? "Writing the backup…" : $0 }
-            ?? "A synthetic game in On My iPhone → OmniPlay → Test games, for checking large imports; "
+            ?? "A synthetic game in On My iPhone / OmniPlay / Test games, for checking large imports; "
             + "most of its size is declared, not written."
     }
 
@@ -173,6 +211,22 @@ struct SettingsView: View {
                 exportError = "The bundle could not be written: \(error.localizedDescription)"
             }
             exporting = false
+        }
+    }
+
+    private func exportRecentLogs() {
+        exportingRecent = true
+        exportError = nil
+        let logsRoot = model.paths.logsRoot()
+        Task {
+            do {
+                recentLogsURL = try await Task.detached {
+                    try await SessionBundle.exportAll(logsRoot: logsRoot)
+                }.value
+            } catch {
+                exportError = "Recent logs could not be bundled: \(error.localizedDescription)"
+            }
+            exportingRecent = false
         }
     }
 
@@ -277,19 +331,31 @@ struct StorageSummary: Sendable {
     }
 }
 
-/// Plain reference material: the components on the left, the selected one's entry in mono on the right.
-struct LicencesView: View {
+/// Plain reference material: components on the left, selected summary + full bundled license text on the right.
+struct LicensesView: View {
     @State private var selected = 0
 
-    /// `THIRD-PARTY-LICENSES.txt` split into its entries: blank-line blocks after the two-block preamble.
-    private static let entries: [(name: String, text: String)] = {
+    struct Entry {
+        let name: String
+        let summary: String
+        let fullText: String?
+    }
+
+    private static let entries: [Entry] = {
         guard let url = Bundle.main.url(forResource: "THIRD-PARTY-LICENSES", withExtension: "txt"),
-              let text = try? String(contentsOf: url, encoding: .utf8) else { return [("Licences", "No licence index bundled.")] }
+              let text = try? String(contentsOf: url, encoding: .utf8)
+        else { return [Entry(name: "Licenses", summary: "No license index bundled.", fullText: nil)] }
         let blocks = text.components(separatedBy: "\n\n").map { $0.trimmingCharacters(in: .newlines) }.filter { !$0.isEmpty }
         return blocks.dropFirst(2).map { block in
             let first = block.prefix { $0 != "\n" }
             let name = first.components(separatedBy: " — ").first?.components(separatedBy: " (").first ?? String(first)
-            return (name.trimmingCharacters(in: .whitespaces), block)
+            let licenseFile = block.firstMatch(of: /LICENSES\/([A-Za-z0-9._-]+\.txt)/).map { String($0.1) }
+            let fullText: String? = licenseFile.flatMap { file in
+                let stem = (file as NSString).deletingPathExtension
+                guard let licURL = Bundle.main.url(forResource: stem, withExtension: "txt", subdirectory: "LICENSES") else { return nil }
+                return try? String(contentsOf: licURL, encoding: .utf8)
+            }
+            return Entry(name: name.trimmingCharacters(in: .whitespaces), summary: block, fullText: fullText)
         }
     }()
 
@@ -312,11 +378,16 @@ struct LicencesView: View {
         } trailing: {
             ScrollView {
                 let entry = Self.entries[min(selected, Self.entries.count - 1)]
-                let lines = entry.text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
-                VStack(alignment: .leading, spacing: Theme.s2) {
+                let lines = entry.summary.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+                VStack(alignment: .leading, spacing: Theme.s3) {
                     Text(lines.first ?? "").foregroundStyle(Theme.textPrimary)
                     if lines.count > 1 {
                         Text(lines[1].split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: "\n"))
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                    if let fullText = entry.fullText {
+                        Divider().overlay(Theme.separator)
+                        Text(fullText)
                             .foregroundStyle(Theme.textSecondary)
                     }
                 }
@@ -333,7 +404,59 @@ struct LicencesView: View {
         .padding(.horizontal, Theme.s4)
         .padding(.vertical, Theme.s3)
         .canvas()
-        .navigationTitle("Licences")
+        .navigationTitle("Licenses")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Plain-language privacy, data handling, and personal-use legal notice.
+struct LegalView: View {
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Theme.s6) {
+                GlassSection("Privacy") {
+                    ListRow(
+                        icon: "lock.shield",
+                        title: "Everything stays on this iPhone",
+                        subtitle: "OmniPlay has no accounts, no cloud sync, no analytics SDKs, and no advertising or tracking."
+                    )
+                    ListRow(
+                        icon: "network.slash",
+                        title: "Offline by default",
+                        subtitle: "Web games run on local loopback only and cannot contact the internet unless you enable external network access for a specific game."
+                    )
+                    ListRow(
+                        icon: "wifi",
+                        title: "Local Wi-Fi transfer",
+                        subtitle: "Wi-Fi upload is off until you start it and transfers files directly between your computer and this device on your local network."
+                    )
+                    ListRow(
+                        icon: "doc.text",
+                        title: "Diagnostic logs",
+                        subtitle: "Logs are stored locally with home paths redacted and are only shared when you choose Export."
+                    )
+                }
+                GlassSection("Content & third-party engines") {
+                    ListRow(
+                        icon: "folder",
+                        title: "Your game files",
+                        subtitle: "OmniPlay does not bundle commercial games or assets. Import only games, mods, and translations you lawfully own or have permission to use."
+                    )
+                    ListRow(
+                        icon: "shippingbox",
+                        title: "Open-source runtimes",
+                        subtitle: "Bundled game engines and libraries remain governed by their respective licenses. See Settings / Licenses for full texts and source links."
+                    )
+                }
+            }
+            .padding(.horizontal, Theme.s4)
+            .padding(.vertical, Theme.s3)
+            .frame(maxWidth: 760)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .canvas()
+        .navigationTitle("Privacy & legal")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

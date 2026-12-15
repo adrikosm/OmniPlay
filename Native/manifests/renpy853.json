@@ -1,17 +1,17 @@
 {
   "arch": "arm64",
   "artefact": "Native/prebuilt/renpy/8.5.3",
-  "built_at": "2026-11-25T23:37:29+00:00",
+  "built_at": "2026-12-15T15:35:11+00:00",
   "component": "renpy853",
   "flags": {
     "iphoneos_min": "27.0",
     "macosx_min": "15.0"
   },
   "outputs": {
-    "RenPy853.xcframework/Info.plist": "9a0376192ad420da4c25c4c8e25aa88b206cfd447a66d488204dd4df408fe0ce",
+    "RenPy853.xcframework/Info.plist": "5e8a610996401ebe6f01688e6b8c0b852aa59e4fdb0e24d87f81d102c038c290",
     "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/Info.plist": "d5e52243b37585a975964f8fd7b80ff385793ca9021138a187cb2f54cca1e858",
-    "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/RenPy853": "8a2b9fe0b0adf6dab70d1661141b893ad560a0fd042e45f0cf5bd4091105f995",
-    "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/_CodeSignature/CodeResources": "7ac4bef4936e0442644ce963eaa7d6979b954ef7afc30eb1baa79655e3974a8d",
+    "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/RenPy853": "b0ac976cbfc591301f46b191851301b4adec3343aaabea393836752f905964fc",
+    "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/_CodeSignature/CodeResources": "76218eebc023f5642fb3fc5bef9460f5a729e2e7c4b9e6674135b45c8775b3bf",
     "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/base/launcher.py": "4f8f07333f03a5e2e2e8494cfccd487bbb0d3acc7e020282e014de7da8a0955d",
     "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/base/lib/python3.12/__future__.pyc": "610248542e7280782001efd83594a0dc311d7b1a046a1dec74c4673dc81238d2",
     "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/base/lib/python3.12/_collections_abc.pyc": "3cb763c6e316f86042d8a20b562a3b1afa693e274abca9afcbd2a3de99bf6bf1",
@@ -534,7 +534,7 @@
     "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/base/lib/python3.12/importlib/util.pyc": "7c369eaff8b22465e3273248b0cbc52f516e3c8156336d5cbfb87e27eefa5d91",
     "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/base/lib/python3.12/inspect.pyc": "ea05c91b9f60ebed674d1bfbbb1acf3090dd32ea471be88a360e05b39eb964ab",
     "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/base/lib/python3.12/io.pyc": "2b2210887f6353e64ed9e9713dc36b9e948053bac841f46e3e77c76f191caa9e",
-    "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/base/lib/python3.12/iossupport.py": "e109d833781a1aad47f82329789192a209581c48c3f042169cfc329487650a39",
+    "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/base/lib/python3.12/iossupport.py": "32d0af7a5f11920236e75865e3de782c86a116a6216bb3672f44fae0d123076e",
     "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/base/lib/python3.12/ipaddress.pyc": "7afaebd9bb7590b99588334fcd408a9806cfe62f3051b2e9f1dd7b59a6e148ed",
     "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/base/lib/python3.12/jnius/__init__.pyc": "d1bdcaeb611d60186d1e97e678a5374956f3a5f6d175d9d635f6e64250bda49c",
     "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/base/lib/python3.12/jnius/env.pyc": "b195695c57081b44bbc0477bedd7112c41fb97c1e65be3e93bed6dd589f24763",
@@ -855,9 +855,9 @@
     "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/base/lib/python3.12/zoneinfo/_tzpath.pyc": "f3d6f3e329b2078a75d247f59f25fb076ac2247df8229a24dee33b40a43364d3",
     "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/base/lib/python3.12/zoneinfo/_zoneinfo.pyc": "618b20f261d917777416ba969996d1180cb930ea4214955f8a9cfd907878a594",
     "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/base/main.py": "037313d3bec46984ead3510a8661bb183c1337d6a975d8b8af2bea579e570be8",
-    "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/base/omniplay_host.py": "d98e9f93f8a893958e44232fc51e980071a23d147fd5e8a9cc440b9a0533f0c5",
-    "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/base/omniplay_host.rpy": "3cdf15a49ed7cceed3026b75c9e7f813a774b2d6d417562ec152200a2d2d71cc",
-    "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/base/omniplay_state.py": "ccda2700726aadd0ac882def1578ca360677072371866108ae26e0c7c1c57eed",
+    "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/base/omniplay_host.py": "36ddd4cd0bb331c9a3b788020b2d8dcd09486b83cdc3a7f1790e1eaf2f383e03",
+    "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/base/omniplay_host.rpy": "0028e2512c59d094c8d881b08bebf59b4cbb810bd1060391e43ea73ecb862995",
+    "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/base/omniplay_state.py": "5ea29843c5df143a7d4fccbe4e1f5300bd683473520c731245dd71bc120875a6",
     "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/base/renpy/__init__.pyc": "c4dc978654d9a877179086e9610d4f828cad7863fdf42e075176e0a364c4dd26",
     "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/base/renpy/add_from.pyc": "55aeef3aece84ceca2e40509c5c9f5978be4dee09e2da84b636752017ed727d4",
     "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/base/renpy/arguments.pyc": "28b00819ba94531bd1bf5ebbc3924670e07641917377fc8068882e132e489026",
@@ -1396,8 +1396,8 @@
     "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/base/sdk-fonts/SourceHanSansLite.ttf": "b2aaf73b7acc23d746b110f1caeaecc93d4292824979af44e96000200591b2a7",
     "RenPy853.xcframework/ios-arm64-simulator/RenPy853.framework/base/sdk-fonts/Vazirmatn-RD-UI-Light.ttf": "9e1a63cde0ce8cad58d2287e5da46a913da0a7b6a5d5cbd75c998fca84dd667a",
     "RenPy853.xcframework/ios-arm64/RenPy853.framework/Info.plist": "6116db9b52718679658d0628d0b9a75d0a055209d6931a3c58d96e3f5fdd91bf",
-    "RenPy853.xcframework/ios-arm64/RenPy853.framework/RenPy853": "a3151fdf87373f2daaddf0bfbda06bc9917d178db7b9088163d11a4bb640504f",
-    "RenPy853.xcframework/ios-arm64/RenPy853.framework/_CodeSignature/CodeResources": "17a59310b4a9400e9e815a43259abad418d43c16958aec8c2bc23c3ccaa1c098",
+    "RenPy853.xcframework/ios-arm64/RenPy853.framework/RenPy853": "8641c928f1f43552f92d53514b766820eb383096af2d80824b58cf7f9c97444c",
+    "RenPy853.xcframework/ios-arm64/RenPy853.framework/_CodeSignature/CodeResources": "8ac717034e5386f40e8a4381a0b2309cb99b6b2b952710c00cd9e403eab08a82",
     "RenPy853.xcframework/ios-arm64/RenPy853.framework/base/launcher.py": "4f8f07333f03a5e2e2e8494cfccd487bbb0d3acc7e020282e014de7da8a0955d",
     "RenPy853.xcframework/ios-arm64/RenPy853.framework/base/lib/python3.12/__future__.pyc": "610248542e7280782001efd83594a0dc311d7b1a046a1dec74c4673dc81238d2",
     "RenPy853.xcframework/ios-arm64/RenPy853.framework/base/lib/python3.12/_collections_abc.pyc": "3cb763c6e316f86042d8a20b562a3b1afa693e274abca9afcbd2a3de99bf6bf1",
@@ -1920,7 +1920,7 @@
     "RenPy853.xcframework/ios-arm64/RenPy853.framework/base/lib/python3.12/importlib/util.pyc": "7c369eaff8b22465e3273248b0cbc52f516e3c8156336d5cbfb87e27eefa5d91",
     "RenPy853.xcframework/ios-arm64/RenPy853.framework/base/lib/python3.12/inspect.pyc": "ea05c91b9f60ebed674d1bfbbb1acf3090dd32ea471be88a360e05b39eb964ab",
     "RenPy853.xcframework/ios-arm64/RenPy853.framework/base/lib/python3.12/io.pyc": "2b2210887f6353e64ed9e9713dc36b9e948053bac841f46e3e77c76f191caa9e",
-    "RenPy853.xcframework/ios-arm64/RenPy853.framework/base/lib/python3.12/iossupport.py": "e109d833781a1aad47f82329789192a209581c48c3f042169cfc329487650a39",
+    "RenPy853.xcframework/ios-arm64/RenPy853.framework/base/lib/python3.12/iossupport.py": "32d0af7a5f11920236e75865e3de782c86a116a6216bb3672f44fae0d123076e",
     "RenPy853.xcframework/ios-arm64/RenPy853.framework/base/lib/python3.12/ipaddress.pyc": "7afaebd9bb7590b99588334fcd408a9806cfe62f3051b2e9f1dd7b59a6e148ed",
     "RenPy853.xcframework/ios-arm64/RenPy853.framework/base/lib/python3.12/jnius/__init__.pyc": "d1bdcaeb611d60186d1e97e678a5374956f3a5f6d175d9d635f6e64250bda49c",
     "RenPy853.xcframework/ios-arm64/RenPy853.framework/base/lib/python3.12/jnius/env.pyc": "b195695c57081b44bbc0477bedd7112c41fb97c1e65be3e93bed6dd589f24763",
@@ -2241,9 +2241,9 @@
     "RenPy853.xcframework/ios-arm64/RenPy853.framework/base/lib/python3.12/zoneinfo/_tzpath.pyc": "f3d6f3e329b2078a75d247f59f25fb076ac2247df8229a24dee33b40a43364d3",
     "RenPy853.xcframework/ios-arm64/RenPy853.framework/base/lib/python3.12/zoneinfo/_zoneinfo.pyc": "618b20f261d917777416ba969996d1180cb930ea4214955f8a9cfd907878a594",
     "RenPy853.xcframework/ios-arm64/RenPy853.framework/base/main.py": "037313d3bec46984ead3510a8661bb183c1337d6a975d8b8af2bea579e570be8",
-    "RenPy853.xcframework/ios-arm64/RenPy853.framework/base/omniplay_host.py": "d98e9f93f8a893958e44232fc51e980071a23d147fd5e8a9cc440b9a0533f0c5",
-    "RenPy853.xcframework/ios-arm64/RenPy853.framework/base/omniplay_host.rpy": "3cdf15a49ed7cceed3026b75c9e7f813a774b2d6d417562ec152200a2d2d71cc",
-    "RenPy853.xcframework/ios-arm64/RenPy853.framework/base/omniplay_state.py": "ccda2700726aadd0ac882def1578ca360677072371866108ae26e0c7c1c57eed",
+    "RenPy853.xcframework/ios-arm64/RenPy853.framework/base/omniplay_host.py": "36ddd4cd0bb331c9a3b788020b2d8dcd09486b83cdc3a7f1790e1eaf2f383e03",
+    "RenPy853.xcframework/ios-arm64/RenPy853.framework/base/omniplay_host.rpy": "0028e2512c59d094c8d881b08bebf59b4cbb810bd1060391e43ea73ecb862995",
+    "RenPy853.xcframework/ios-arm64/RenPy853.framework/base/omniplay_state.py": "5ea29843c5df143a7d4fccbe4e1f5300bd683473520c731245dd71bc120875a6",
     "RenPy853.xcframework/ios-arm64/RenPy853.framework/base/renpy/__init__.pyc": "c4dc978654d9a877179086e9610d4f828cad7863fdf42e075176e0a364c4dd26",
     "RenPy853.xcframework/ios-arm64/RenPy853.framework/base/renpy/add_from.pyc": "55aeef3aece84ceca2e40509c5c9f5978be4dee09e2da84b636752017ed727d4",
     "RenPy853.xcframework/ios-arm64/RenPy853.framework/base/renpy/arguments.pyc": "28b00819ba94531bd1bf5ebbc3924670e07641917377fc8068882e132e489026",
@@ -2783,10 +2783,10 @@
     "RenPy853.xcframework/ios-arm64/RenPy853.framework/base/sdk-fonts/Vazirmatn-RD-UI-Light.ttf": "9e1a63cde0ce8cad58d2287e5da46a913da0a7b6a5d5cbd75c998fca84dd667a"
   },
   "sdks": {
-    "iphoneos": "27.2",
-    "iphonesimulator": "27.2",
-    "macosx": "27.2"
+    "iphoneos": "27.3",
+    "iphonesimulator": "27.3",
+    "macosx": "27.3"
   },
   "sources": {},
-  "toolchain": "Xcode 27.2 Build version 27B52"
+  "toolchain": "Xcode 27.3 Build version 27C47"
 }

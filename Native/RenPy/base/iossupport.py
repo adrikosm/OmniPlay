@@ -15,23 +15,42 @@ _file = None
 class LogFile(object):
     encoding = "utf-8"
     errors = "replace"
+    closed = False
+
+    @property
+    def buffer(self):
+        return _file
 
     def write(self, s):
+        if _file is None:
+            return 0
         if not isinstance(s, bytes):
             s = s.encode("utf-8", "replace")
-        _file.write(s)
+        return _file.write(s)
 
     def writelines(self, lines):
         for line in lines:
             self.write(line)
 
     def flush(self):
-        pass
+        if _file is not None:
+            _file.flush()
 
     def isatty(self):
         return False
 
+    def readable(self):
+        return False
+
+    def writable(self):
+        return True
+
+    def seekable(self):
+        return False
+
     def fileno(self):
+        if _file is None:
+            raise ValueError("I/O operation on closed file")
         return _file.fileno()
 
 

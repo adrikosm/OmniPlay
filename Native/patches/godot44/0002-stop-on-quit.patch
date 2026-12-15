@@ -1,0 +1,24 @@
+diff --git a/platform/ios/godot_view_renderer.mm b/platform/ios/godot_view_renderer.mm
+index 9c56ca3..028e79e 100644
+--- a/platform/ios/godot_view_renderer.mm
++++ b/platform/ios/godot_view_renderer.mm
+@@ -52,6 +52,8 @@ @interface GodotViewRenderer ()
+ 
+ @end
+ 
++extern "C" void op_godot44_request(int command);
++
+ @implementation GodotViewRenderer
+ 
+ - (BOOL)setupView:(UIView *)view {
+@@ -113,7 +115,9 @@ - (void)renderOnView:(UIView *)view {
+ 		return;
+ 	}
+ 
+-	OS_IOS::get_singleton()->iterate();
++	if (OS_IOS::get_singleton()->iterate()) {
++		op_godot44_request(2);
++	}
+ }
+ 
+ @end

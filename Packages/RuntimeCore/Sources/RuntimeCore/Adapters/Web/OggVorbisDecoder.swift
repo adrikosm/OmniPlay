@@ -33,17 +33,22 @@ public actor OggVorbisDecoder {
     private let directory: URL
     private let session: SessionID?
     private var inFlight: [String: Task<URL, Error>] = [:]
+    private var totalCacheBytes: Int64?
 
     public init(cacheDirectory: URL, session: SessionID?) {
         directory = cacheDirectory.appending(path: "decoded-audio", directoryHint: .isDirectory)
         self.session = session
     }
 
-    /// True for an Ogg stream whose first packet is a Vorbis identification header ("OggS", then 0x01 "vorbis").
+    /// True for an Ogg stream whose first packet is a Vorbis identification header ("OggS", then dynamic segment
+    /// table offset `27 + b[26]`, then `0x01 "vorbis"`).
     public nonisolated static func isOggVorbis(_ head: Data) -> Bool {
-        guard head.count >= 35 else { return false }
-        let b = [UInt8](head.prefix(35))
-        return b[0 ..< 4] == [0x4F, 0x67, 0x67, 0x53] && b[28] == 0x01 && b[29 ..< 35] == Array("vorbis".utf8)[...]
+        guard head.count >= 28 else { return false }
+        let b = [UInt8](head.prefix(300))
+        guard b[0] == 0x4F, b[1] == 0x67, b[2] == 0x67, b[3] == 0x53 else { return false }
+        let start = 27 + Int(b[26])
+        guard b.count >= start + 7 else { return false }
+        return b[start] == 0x01 && b[(start + 1) ..< (start + 7)].elementsEqual("vorbis".utf8)
     }
 
     /// The POST route: the request body is the game's bytes.
@@ -51,7 +56,7 @@ public actor OggVorbisDecoder {
         do {
             let key = SHA256.hash(data: request.body).map { String(format: "%02x", $0) }.joined()
             let body = request.body
-            let url = try await decoded(key: key) { try body }
+            let url = try await decoded(key: key) { body }
             return Self.fileResponse(url)
         } catch {
             OPLog.log(.web, .default, "audio decode refused: \(error)", session: session)
@@ -87,20 +92,31 @@ public actor OggVorbisDecoder {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let started = ContinuousClock.now
             let data = try input()
-            try Self.decode(data, to: out)
-            Self.trim(directory, keeping: out)
-            return (out, started.duration(to: .now))
+            let writtenSize = try Self.decode(data, to: out)
+            return (out, writtenSize, started.duration(to: .now))
         }
         inFlight[key] = Task { try await task.value.0 }
         defer { inFlight[key] = nil }
-        let (url, took) = try await task.value
+        let (url, writtenSize, took) = try await task.value
+        let nextTotal: Int64
+        if let existing = totalCacheBytes {
+            nextTotal = existing + writtenSize
+        } else {
+            nextTotal = Self.measureCacheBytes(directory)
+        }
+        if nextTotal > Self.maxCacheBytes {
+            totalCacheBytes = Self.trim(directory, keeping: url)
+        } else {
+            totalCacheBytes = nextTotal
+        }
         OPLog.log(.web, .debug, "decoded Ogg Vorbis \(key.prefix(8)) in \(took)", session: session)
         return url
     }
 
-    /// Streams PCM into a WAV file, writing the header last once the sizes are known. A partial file never stays.
-    nonisolated static func decode(_ data: Data, to url: URL) throws {
-        guard isOggVorbis(data.prefix(64)) else { throw Failure.notVorbis }
+    /// Streams PCM into a WAV file buffered in 256 KiB chunks, writing the header last once sizes are known.
+    @discardableResult
+    nonisolated static func decode(_ data: Data, to url: URL) throws -> Int64 {
+        guard isOggVorbis(data.prefix(300)) else { throw Failure.notVorbis }
         // Every decode has its own partial file: another session of the same game may be decoding the same sound.
         let partial = url.appendingPathExtension(UUID().uuidString + ".partial")
         FileManager.default.createFile(atPath: partial.path(percentEncoded: false), contents: nil)
@@ -113,7 +129,22 @@ public actor OggVorbisDecoder {
             }
         }
         try handle.write(contentsOf: Data(count: 44))
-        final class Sink { var handle: FileHandle; var written: Int64 = 0; var failed = false; init(_ h: FileHandle) { handle = h } }
+        final class Sink {
+            var handle: FileHandle
+            var buffer = Data()
+            var written: Int64 = 0
+            var failed = false
+            static let flushThreshold = 256 << 10
+            init(_ h: FileHandle) {
+                handle = h
+                buffer.reserveCapacity(Self.flushThreshold)
+            }
+            func flush() throws {
+                guard !buffer.isEmpty else { return }
+                try handle.write(contentsOf: buffer)
+                buffer.removeAll(keepingCapacity: true)
+            }
+        }
         let sink = Sink(handle)
         var rate: Int32 = 0, channels: Int32 = 0
         let status = data.withUnsafeBytes { raw -> Int32 in
@@ -123,7 +154,10 @@ public actor OggVorbisDecoder {
                     let sink = Unmanaged<Sink>.fromOpaque(context!).takeUnretainedValue()
                     sink.written += Int64(bytes)
                     guard sink.written <= OggVorbisDecoder.maxOutputBytes, let pcm else { return 1 }
-                    do { try sink.handle.write(contentsOf: Data(bytes: pcm, count: bytes)) } catch { sink.failed = true; return 1 }
+                    sink.buffer.append(pcm.assumingMemoryBound(to: UInt8.self), count: bytes)
+                    if sink.buffer.count >= Sink.flushThreshold {
+                        do { try sink.flush() } catch { sink.failed = true; return 1 }
+                    }
                     return 0
                 },
                 Unmanaged.passUnretained(sink).toOpaque(), &rate, &channels
@@ -135,6 +169,7 @@ public actor OggVorbisDecoder {
         case -3 where !sink.failed: throw Failure.tooLong
         default: throw Failure.damaged(status)
         }
+        try sink.flush()
         // Rate and channel count come straight from the file's header (a 32-bit rate, cast to `int` in C). A negative
         // or huge rate would trap in the header arithmetic below and take the app down with the game's sound.
         guard (1 ... 768_000).contains(rate), (1 ... 255).contains(channels) else { throw Failure.damaged(-5) }
@@ -144,17 +179,29 @@ public actor OggVorbisDecoder {
         do {
             try FileManager.default.moveItem(at: partial, to: url)
         } catch where FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) {
-            return // Another decode of the same sound finished first; the partial goes.
+            return sink.written + 44 // Another decode of the same sound finished first; the partial goes.
         }
         finished = true
+        return sink.written + 44
+    }
+
+    private nonisolated static func measureCacheBytes(_ directory: URL) -> Int64 {
+        let keys: Set<URLResourceKey> = [.fileSizeKey]
+        guard let items = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys)) else {
+            return 0
+        }
+        return items.filter { $0.pathExtension == "wav" }.reduce(0) { sum, url in
+            sum + Int64((try? url.resourceValues(forKeys: keys).fileSize) ?? 0)
+        }
     }
 
     // ponytail: oldest by creation, not by last use; track access dates if popular sounds get evicted too often.
-    /// Removes the oldest decoded sounds until the cache fits `maxCacheBytes`. Partial files belong to running decodes.
-    nonisolated static func trim(_ directory: URL, keeping: URL) {
+    /// Removes the oldest decoded sounds until the cache fits `maxCacheBytes`. Returns remaining cache bytes.
+    @discardableResult
+    nonisolated static func trim(_ directory: URL, keeping: URL) -> Int64 {
         let keys: Set<URLResourceKey> = [.fileSizeKey, .creationDateKey]
         guard let items = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys))
-        else { return }
+        else { return 0 }
         var files = items.filter { $0.pathExtension == "wav" }.map { url in
             let values = try? url.resourceValues(forKeys: keys)
             return (url, Int64(values?.fileSize ?? 0), values?.creationDate ?? .distantPast)
@@ -166,6 +213,7 @@ public actor OggVorbisDecoder {
                 total -= size
             }
         }
+        return total
     }
 
     nonisolated static func wavHeader(dataBytes: UInt32, rate: UInt32, channels: UInt16) -> Data {
@@ -180,7 +228,7 @@ public actor OggVorbisDecoder {
     nonisolated static func head(of file: URL) throws -> Data {
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
-        return try handle.read(upToCount: 64) ?? Data()
+        return try handle.read(upToCount: 300) ?? Data()
     }
 
     nonisolated static func fileResponse(_ url: URL) -> HTTPResponse {

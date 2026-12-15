@@ -302,13 +302,16 @@ private struct DPad: View {
 }
 
 extension ControlsLayout.Anchor {
-    /// Both the editor and live pad use the safe-area canvas; keep the entire target inside it after a drag or rotation.
+    /// Both the editor and live pad use the safe-area canvas; keep the entire target inside it and clear of the
+    /// bottom Home Indicator / Type-to-Siri bar after a drag or rotation.
     func center(in canvas: CGSize) -> CGPoint {
         let insetX = min(size / 2, canvas.width / 2)
         let insetY = min(size / 2, canvas.height / 2)
+        let bottomBuffer: CGFloat = canvas.width > canvas.height ? 20 : 12
+        let maxY = max(insetY, canvas.height - insetY - bottomBuffer)
         return CGPoint(
             x: min(max(canvas.width * x, insetX), canvas.width - insetX),
-            y: min(max(canvas.height * y, insetY), canvas.height - insetY)
+            y: min(max(canvas.height * y, insetY), maxY)
         )
     }
 }
@@ -318,8 +321,17 @@ extension ControlsLayout.Anchor {
 enum Haptics {
     static let intensityKey = "omniplay.controls.haptics"
     private static let generator = UIImpactFeedbackGenerator(style: .light)
+    private static var cachedIntensity: Double = {
+        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                cachedIntensity = UserDefaults.standard.object(forKey: intensityKey) as? Double ?? 0.7
+            }
+        }
+        return UserDefaults.standard.object(forKey: intensityKey) as? Double ?? 0.7
+    }()
+
     static func tap() {
-        let intensity = UserDefaults.standard.object(forKey: intensityKey) as? Double ?? 0.7
+        let intensity = cachedIntensity
         if intensity > 0 {
             generator.impactOccurred(intensity: intensity)
         }

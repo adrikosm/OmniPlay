@@ -41,6 +41,10 @@
         private var observers: [NSObjectProtocol] = []
         /// True while `pumpUnderCrashGuard` turns the run loop for Godot.
         private var pumping = false
+        /// `stop` is under way: the engine's end is expected.
+        private var stopping = false
+        private var crashed = false
+        private var backgroundTask = UIBackgroundTaskIdentifier.invalid
 
         public init(bucket: GodotBucket) {
             self.bucket = bucket
@@ -71,8 +75,8 @@
             #else
                 let opengl = configuration.profile.overrides["renderer"] == "opengl3"
             #endif
-            if bucket != .v36, opengl {
-                arguments += ["--rendering-driver", "opengl3"]
+            if bucket != .v36 {
+                arguments += ["--rendering-driver", opengl ? "opengl3" : "metal"]
             }
             if ProcessInfo.processInfo.environment["OMNIPLAY_MUTE"] != nil {
                 arguments += ["--audio-driver", "Dummy"]
@@ -103,10 +107,13 @@
             host.adoptEngineWindow(window)
             pumpUnderCrashGuard(name: library.engine.framework)
 
-            // Start-up (setup2, the main scene) happens over Godot's first display-link frames.
-            let deadline = ContinuousClock.now + .seconds(30)
+            // Start-up (setup2, the main scene, and cold Metal shader compilation) happens over Godot's first frames.
+            let deadline = ContinuousClock.now + .seconds(90)
             while library.frames < 3, ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(100))
+                if library.status == .stopped || library.status == .failed {
+                    throw Failure.noFrames
+                }
+                try await Task.sleep(for: .milliseconds(10))
             }
             guard library.frames >= 3 else { throw Failure.noFrames }
             // Godot's view controller answers with the project's handheld orientation once set up. The host holds it,
@@ -135,13 +142,21 @@
             pumping = true
             EngineMainThread.run(name) { [self] in
                 while MainActor.assumeIsolated({ pumping }) {
+                    let st = MainActor.assumeIsolated { library?.status }
+                    if st == .stopped || st == .failed {
+                        return st == .failed ? 1 : 0
+                    }
                     CFRunLoopRunInMode(.defaultMode, 0.25, false)
                 }
                 return 0
             } exited: { [weak self] status in
-                guard let self, status != 0 else { return }
+                guard let self else { return }
+                let wasPumping = pumping
                 pumping = false
-                host?.runtimeDidEmit(.ended(status: status))
+                crashed = status != 0
+                if !stopping, status != 0 || wasPumping {
+                    host?.runtimeDidEmit(.ended(status: status))
+                }
             }
         }
 
@@ -162,10 +177,38 @@
         private func observeLifecycle() {
             observers = EngineAppEvents.observe(memoryWarning: true) { [weak self] event in
                 self?.library?.appEvent(event)
-                if event == 3 {
-                    self?.logDrawing("back from Home")
+                switch event {
+                case 1: self?.stayAwake()
+                case 2: self?.endBackgroundTask()
+                case 3: self?.logDrawing("back from Home")
+                default: break
                 }
             }
+            observers.append(NotificationCenter.default.addObserver(
+                forName: UIApplication.willTerminateNotification, object: nil, queue: nil
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, !self.crashed else { return }
+                    self.library?.request(.terminate)
+                }
+            })
+        }
+
+        /// Keeps the app awake after Home for as long as iOS allows (about half a minute): saves the game writes from a
+        /// thread get done, and an app swiped away while awake is told so, which is when a game that saves only as its
+        /// window closes is asked to close. It is not asked on Home itself: the player may come back, and would find a
+        /// "Quit?" dialog or a game that has shut itself down.
+        private func stayAwake() {
+            endBackgroundTask()
+            backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Godot save") { [weak self] in
+                self?.endBackgroundTask()
+            }
+        }
+
+        private func endBackgroundTask() {
+            guard backgroundTask != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(backgroundTask)
+            backgroundTask = .invalid
         }
 
         /// Whether Godot draws again after a pause or Home: a game that comes back frozen leaves this in its log.
@@ -202,6 +245,12 @@
             switch input {
             case let .keyDown(key): library?.key(key.godotName, pressed: true)
             case let .keyUp(key): library?.key(key.godotName, pressed: false)
+            case let .text(text):
+                for ch in text {
+                    let name = ch == " " ? "Space" : String(ch).uppercased()
+                    library?.key(name, pressed: true)
+                    library?.key(name, pressed: false)
+                }
             default: break
             }
         }
@@ -213,13 +262,28 @@
         }
 
         public func stop(reason: RuntimeStopReason) async -> TeardownVerdict {
-            guard library != nil, library?.status != .idle else { return .clean }
+            guard let library, library.status != .idle else { return .clean }
             observers.forEach(NotificationCenter.default.removeObserver)
             observers = []
+            endBackgroundTask()
+            stopping = true
+            if case .crash = reason {
+                crashed = true
+            }
+            if !crashed {
+                // Many PC games save when their window closes, some a few frames later. One that asks "Quit?" instead
+                // never ends by itself. The pause menu's frozen picture stays up, so the player does not see that.
+                library.request(.close)
+                let deadline = ContinuousClock.now + .seconds(1.5)
+                while library.status == .running, !crashed, ContinuousClock.now < deadline {
+                    // In a task of its own: this one may be a cancelled launch's, where a sleep returns at once.
+                    await Task { try? await Task.sleep(for: .milliseconds(10)) }.value
+                }
+            }
+            library.request(crashed ? .abandon : .stop)
             pumping = false
-            host?.hideFrozenFrame()
-            library?.request(.stop)
-            host?.releaseEngineWindow()
+            CFRunLoopStop(CFRunLoopGetMain())
+            host?.releaseEngineWindow(window)
             window?.isHidden = true
             window = nil
             OPLog.log(.runtime, .info, "godot stopped (\(reason)): slotSpent", session: configuration?.sessionID)
@@ -230,7 +294,7 @@
     /// The Game Tools' view of a Godot game: the script variables of /root's children (autoloads) and of the current
     /// scene, answered by the framework's bridge (`op_godot_state`) on the main thread, between two frames.
     extension GodotRuntime: StateInspecting {
-        public var stateCapabilities: StateCapabilities { library?.hasState == true ? [.store, .live] : [] }
+        public var stateCapabilities: StateCapabilities { library?.hasState == true ? [.store, .live, .nested] : [] }
 
         public func inspect(_ request: StateInspectionRequest) async throws -> StateInspectionResult {
             guard let body = StateWire.request(request) else { throw StateBridgeError.engine("not a Godot target") }

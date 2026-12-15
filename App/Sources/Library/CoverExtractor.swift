@@ -16,6 +16,10 @@ import UniformTypeIdentifiers
 enum CoverExtractor {
     static let maxPixels = 1024
     static let maxSourceBytes = 32 << 20
+    /// Refuse pixel-bomb images (e.g. tiny PNG claiming 50000x50000) before ImageIO allocates backing buffers.
+    static let maxSourcePixelDimension = 16384
+    static let maxSourcePixelCount = 64_000_000
+    private static let ciContext = CIContext(options: [.cacheIntermediates: false])
     /// Overrides-ledger key: "1" once the player picked, cropped or removed the cover. Automatic passes leave it alone.
     static let manualKey = "cover.manual"
 
@@ -94,13 +98,16 @@ enum CoverExtractor {
             if stopAtCover, let coverCategory, source.category > coverCategory {
                 break
             }
-            guard source.declared || !rejected(source.path),
-                  let data = files.decodable(source.path), let image = thumbnail(data) else { continue }
-            let short = min(image.width, image.height), long = max(image.width, image.height)
-            guard short >= 48, Double(long) / Double(short) <= 3.5,
-                  let bytes = image.dataProvider?.data as Data?, pixels.insert(SHA256.hash(data: bytes)).inserted else { continue }
-            let stock = stockIcons.contains(SHA256.hash(data: data).hexString)
-            let candidate = Candidate(id: source.path, image: image, tier: stock ? 3 : short >= 256 ? 1 : 2, category: source.category)
+            guard source.declared || !rejected(source.path) else { continue }
+            let candidate: Candidate? = autoreleasepool {
+                guard let data = files.decodable(source.path), let image = thumbnail(data) else { return nil }
+                let short = min(image.width, image.height), long = max(image.width, image.height)
+                guard short >= 48, Double(long) / Double(short) <= 3.5,
+                      let bytes = image.dataProvider?.data as Data?, pixels.insert(SHA256.hash(data: bytes)).inserted else { return nil }
+                let stock = stockIcons.contains(SHA256.hash(data: data).hexString)
+                return Candidate(id: source.path, image: image, tier: stock ? 3 : short >= 256 ? 1 : 2, category: source.category)
+            }
+            guard let candidate else { continue }
             found.append(candidate)
             onEach?(candidate)
             if candidate.tier == 1, coverCategory == nil {
@@ -387,14 +394,21 @@ enum CoverExtractor {
     }
 
     static func thumbnail(_ source: CGImageSource) -> CGImage? {
-        var best = 0, bestArea = -1
-        for i in 0 ..< min(CGImageSourceGetCount(source), 64) {
+        let count = min(CGImageSourceGetCount(source), 64)
+        guard count > 0 else { return nil }
+        var best = -1, bestArea = -1
+        for i in 0 ..< count {
             let props = CGImageSourceCopyPropertiesAtIndex(source, i, nil) as? [CFString: Any]
-            let area = ((props?[kCGImagePropertyPixelWidth] as? Int) ?? 0) * ((props?[kCGImagePropertyPixelHeight] as? Int) ?? 0)
+            let w = (props?[kCGImagePropertyPixelWidth] as? Int) ?? 0
+            let h = (props?[kCGImagePropertyPixelHeight] as? Int) ?? 0
+            if w > maxSourcePixelDimension || h > maxSourcePixelDimension { continue }
+            let (area, overflow) = w.multipliedReportingOverflow(by: h)
+            if overflow || area > maxSourcePixelCount { continue }
             if area > bestArea {
                 (best, bestArea) = (i, area)
             }
         }
+        guard best >= 0 else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixels,
@@ -426,7 +440,7 @@ enum CoverExtractor {
             translationX: -(CGFloat(icon.width) * fill - bounds.width) / 2,
             y: -(CGFloat(icon.height) * fill - bounds.height) / 2
         )
-        if let blurred = CIContext().createCGImage(filled.transformed(by: shift), from: bounds) {
+        if let blurred = ciContext.createCGImage(filled.transformed(by: shift), from: bounds) {
             ctx.draw(blurred, in: bounds)
         }
         ctx.setFillColor(CGColor(gray: 0, alpha: 0.35))

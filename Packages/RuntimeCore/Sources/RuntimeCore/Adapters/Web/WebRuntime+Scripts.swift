@@ -10,7 +10,7 @@
             guard !stopping else { throw CancellationError() }
             var profile = profile
             profile.paused = userPaused || backgrounded
-            let page = try WebRuntimeBundle.pageScripts.map {
+            let page = try WebRuntimeBundle.pageScripts(for: profile).map {
                 try WKUserScript(
                     source: WebRuntimeBundle.source($0, profile: profile, saves: seed),
                     injectionTime: .atDocumentStart,

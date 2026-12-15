@@ -1,11 +1,11 @@
 import Foundation
 import OSLog
 
-/// Buffered, rotating writer for one session's `host.log`. Lines are appended to a 64 KiB buffer
-/// that flushes when full or one second after the first pending line. At `maxFileBytes` the file
-/// rotates to `host.1.log`, `host.2.log`; older files are deleted, so a session never holds more
-/// than three files. A write failure disables the sink for the session (OSLog keeps working).
-public actor FileLogSink {
+/// Buffered, rotating, strictly FIFO writer for one session's log file.
+/// Backed by a dedicated serial `DispatchQueue` so lines are never reordered by Swift's cooperative pool,
+/// zero `Task`s are allocated per log call, `.error`/`.fault` lines flush immediately, and `close()`/`flush()`
+/// drain every previously enqueued line before returning.
+public final class FileLogSink: @unchecked Sendable {
     public static let defaultMaxFileBytes = 8 << 20
     public static let maxFiles = 3
     static let bufferLimit = 64 << 10
@@ -14,74 +14,110 @@ public actor FileLogSink {
     /// `host` → `host.log`, `host.1.log`, `host.2.log`.
     public let stem: String
     let maxFileBytes: Int
+
+    private let queue: DispatchQueue
     private var handle: FileHandle?
     private var buffer = Data()
     private var written = 0
     private var disabled = false
-    private var flushTask: Task<Void, Never>?
+    private var flushTimer: DispatchSourceTimer?
 
     public init(directory: URL, stem: String = "host", maxFileBytes: Int = FileLogSink.defaultMaxFileBytes) {
         self.directory = directory
         self.stem = stem
         self.maxFileBytes = maxFileBytes
+        queue = DispatchQueue(label: "com.omniplay.log.\(stem)", qos: .utility)
     }
 
-    public nonisolated var currentFile: URL { directory.appending(path: "\(stem).log") }
+    public var currentFile: URL { directory.appending(path: "\(stem).log") }
 
-    public func append(_ line: String) {
-        guard !disabled else { return }
-        // Rotate on line boundaries so no file exceeds the cap and no line is split.
-        if written + buffer.count + line.utf8.count + 1 > maxFileBytes, written + buffer.count > 0 {
-            flush()
-            do { try rotate() } catch { disable(error) }
+    /// Enqueues `line` onto the serial FIFO queue without spawning a Swift Task.
+    public func enqueue(_ line: String, immediate: Bool = false) {
+        queue.async { [self] in
+            appendOnQueue(line, immediate: immediate)
         }
-        buffer.append(contentsOf: line.utf8)
-        buffer.append(UInt8(ascii: "\n"))
-        if buffer.count >= Self.bufferLimit {
-            flush()
-        } else if flushTask == nil {
-            flushTask = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(1))
-                await self?.flush()
+    }
+
+    /// Async-compatible append (used by callers like `web-console.log`).
+    public func append(_ line: String, immediate: Bool = false) {
+        enqueue(line, immediate: immediate)
+    }
+
+    /// Drains all previously enqueued lines and writes buffered bytes to disk.
+    public func flush() async {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                flushOnQueue()
+                continuation.resume()
             }
         }
     }
 
-    public func flush() {
-        flushTask?.cancel()
-        flushTask = nil
+    /// Drains all previously enqueued lines, flushes, and closes the underlying file descriptor.
+    public func close() async {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                flushOnQueue()
+                try? handle?.close()
+                handle = nil
+                disabled = true
+                continuation.resume()
+            }
+        }
+    }
+
+    private func appendOnQueue(_ line: String, immediate: Bool) {
+        guard !disabled else { return }
+        if written + buffer.count + line.utf8.count + 1 > maxFileBytes, written + buffer.count > 0 {
+            flushOnQueue()
+            do { try rotateOnQueue() } catch { disableOnQueue(error) }
+        }
+        buffer.append(contentsOf: line.utf8)
+        buffer.append(UInt8(ascii: "\n"))
+        if immediate || buffer.count >= Self.bufferLimit {
+            flushOnQueue()
+        } else if flushTimer == nil {
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now() + .seconds(1))
+            timer.setEventHandler { [weak self] in
+                self?.flushOnQueue()
+            }
+            flushTimer = timer
+            timer.resume()
+        }
+    }
+
+    private func flushOnQueue() {
+        flushTimer?.cancel()
+        flushTimer = nil
         guard !buffer.isEmpty, !disabled else { return }
         do {
             if handle == nil {
-                try open()
+                try openOnQueue()
             }
             try handle?.write(contentsOf: buffer)
             written += buffer.count
             buffer.removeAll(keepingCapacity: true)
         } catch {
-            disable(error)
+            disableOnQueue(error)
         }
     }
 
-    private func disable(_ error: Error) {
+    private func disableOnQueue(_ error: Error) {
         disabled = true
+        flushTimer?.cancel()
+        flushTimer = nil
         buffer.removeAll()
         OPLog.logger(.crash).error("file log sink disabled: \(error.localizedDescription, privacy: .public)")
     }
 
-    public func close() {
-        flush()
-        try? handle?.close()
-        handle = nil
-    }
-
-    private func open() throws {
+    private func openOnQueue() throws {
         let (h, end) = try FileHandle.appending(to: currentFile)
         written = Int(end)
         handle = h
     }
 
-    private func rotate() throws {
+    private func rotateOnQueue() throws {
         try handle?.close()
         handle = nil
         let fm = FileManager.default

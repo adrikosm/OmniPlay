@@ -1,0 +1,281 @@
+diff --git a/drivers/metal/metal3_objects.cpp b/drivers/metal/metal3_objects.cpp
+index d0c1f21b..b09b5cc9 100644
+--- a/drivers/metal/metal3_objects.cpp
++++ b/drivers/metal/metal3_objects.cpp
+@@ -1183,6 +1183,7 @@ void MDCommandBuffer::render_draw(uint32_t p_vertex_count,
+ 		uint32_t p_first_instance) {
+ 	DEV_ASSERT(type == MDCommandBufferStateType::Render);
+ 	ERR_FAIL_NULL_MSG(render.pipeline, "No pipeline set for render command buffer.");
++	ERR_FAIL_NULL(render.pipeline->get_state());
+ 
+ 	_render_set_dirty_state();
+ 
+@@ -1259,6 +1260,7 @@ void MDCommandBuffer::render_draw_indexed(uint32_t p_index_count,
+ 		uint32_t p_first_instance) {
+ 	DEV_ASSERT(type == MDCommandBufferStateType::Render);
+ 	ERR_FAIL_NULL_MSG(render.pipeline, "No pipeline set for render command buffer.");
++	ERR_FAIL_NULL(render.pipeline->get_state());
+ 
+ 	_render_set_dirty_state();
+ 
+@@ -1278,6 +1280,7 @@ void MDCommandBuffer::render_draw_indexed(uint32_t p_index_count,
+ void MDCommandBuffer::render_draw_indexed_indirect(RDD::BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
+ 	DEV_ASSERT(type == MDCommandBufferStateType::Render);
+ 	ERR_FAIL_NULL_MSG(render.pipeline, "No pipeline set for render command buffer.");
++	ERR_FAIL_NULL(render.pipeline->get_state());
+ 
+ 	_render_set_dirty_state();
+ 
+@@ -1299,6 +1302,7 @@ void MDCommandBuffer::render_draw_indexed_indirect_count(RDD::BufferID p_indirec
+ void MDCommandBuffer::render_draw_indirect(RDD::BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
+ 	DEV_ASSERT(type == MDCommandBufferStateType::Render);
+ 	ERR_FAIL_NULL_MSG(render.pipeline, "No pipeline set for render command buffer.");
++	ERR_FAIL_NULL(render.pipeline->get_state());
+ 
+ 	_render_set_dirty_state();
+ 
+@@ -1478,6 +1482,7 @@ void MDCommandBuffer::compute_bind_uniform_sets(VectorView<RDD::UniformSetID> p_
+ void MDCommandBuffer::compute_dispatch(uint32_t p_x_groups, uint32_t p_y_groups, uint32_t p_z_groups) {
+ 	DEV_ASSERT(type == MDCommandBufferStateType::Compute);
+ 
++	ERR_FAIL_NULL(compute.pipeline->get_state());
+ 	_compute_set_dirty_state();
+ 
+ 	MTL::Size size = MTL::Size(p_x_groups, p_y_groups, p_z_groups);
+@@ -1489,6 +1494,7 @@ void MDCommandBuffer::compute_dispatch(uint32_t p_x_groups, uint32_t p_y_groups,
+ void MDCommandBuffer::compute_dispatch_indirect(RDD::BufferID p_indirect_buffer, uint64_t p_offset) {
+ 	DEV_ASSERT(type == MDCommandBufferStateType::Compute);
+ 
++	ERR_FAIL_NULL(compute.pipeline->get_state());
+ 	_compute_set_dirty_state();
+ 
+ 	const RenderingDeviceDriverMetal::BufferInfo *indirectBuffer = (const RenderingDeviceDriverMetal::BufferInfo *)p_indirect_buffer.id;
+diff --git a/drivers/metal/metal_objects_shared.h b/drivers/metal/metal_objects_shared.h
+index e5d01d90..b4582ec9 100644
+--- a/drivers/metal/metal_objects_shared.h
++++ b/drivers/metal/metal_objects_shared.h
+@@ -37,6 +37,7 @@
+ 
+ #include <CoreFoundation/CoreFoundation.h>
+ 
++#include <functional>
+ #include <memory>
+ #include <optional>
+ 
+@@ -1070,6 +1071,15 @@ public:
+ 
+ 	MDRenderShader *shader = nullptr;
+ 
++	std::function<NS::SharedPtr<MTL::RenderPipelineState>()> make; // until the first use
++	MTL::RenderPipelineState *get_state() {
++		if (make) {
++			state = make();
++			make = nullptr;
++		}
++		return state.get();
++	}
++
+ 	MDRenderPipeline() :
+ 			MDPipeline(MDPipelineType::Render) {}
+ 	~MDRenderPipeline() final = default;
+@@ -1084,6 +1094,15 @@ public:
+ 
+ 	MDComputeShader *shader = nullptr;
+ 
++	std::function<NS::SharedPtr<MTL::ComputePipelineState>()> make; // until the first use
++	MTL::ComputePipelineState *get_state() {
++		if (make) {
++			state = make();
++			make = nullptr;
++		}
++		return state.get();
++	}
++
+ 	explicit MDComputePipeline(NS::SharedPtr<MTL::ComputePipelineState> p_state) :
+ 			MDPipeline(MDPipelineType::Compute), state(std::move(p_state)) {}
+ 	~MDComputePipeline() final = default;
+diff --git a/drivers/metal/rendering_device_driver_metal.cpp b/drivers/metal/rendering_device_driver_metal.cpp
+index 90dae102..0e93483e 100644
+--- a/drivers/metal/rendering_device_driver_metal.cpp
++++ b/drivers/metal/rendering_device_driver_metal.cpp
+@@ -54,6 +54,7 @@
+ #include "core/config/project_settings.h"
+ #include "core/io/marshalls.h"
+ #include "core/os/os.h"
++#include "core/os/thread.h"
+ #include "core/string/ustring.h"
+ #include "core/templates/hash_map.h"
+ #include "drivers/apple/foundation_helpers.h"
+@@ -2144,41 +2145,53 @@ RDD::PipelineID RenderingDeviceDriverMetal::render_pipeline_create(
+ 		pipeline->raster_state.stencil.enabled = true;
+ 	}
+ 
+-	if (shader->vert) {
+-		Result<NS::SharedPtr<MTL::Function>> function_or_err = _create_function(shader->vert.get(), MTLSTR("main0"), p_specialization_constants);
+-		ERR_FAIL_COND_V(std::holds_alternative<Error>(function_or_err), PipelineID());
+-		desc->setVertexFunction(std::get<NS::SharedPtr<MTL::Function>>(function_or_err).get());
++	// OmniPlay: see compute_pipeline_create.
++	LocalVector<PipelineSpecializationConstant> constants;
++	for (uint32_t i = 0; i < p_specialization_constants.size(); i++) {
++		constants.push_back(p_specialization_constants[i]);
+ 	}
++	pipeline->shader = shader;
++	pipeline->make = [this, shader, desc, constants]() {
++		VectorView<PipelineSpecializationConstant> constants_view = constants;
++		if (shader->vert) {
++			Result<NS::SharedPtr<MTL::Function>> function_or_err = _create_function(shader->vert.get(), MTLSTR("main0"), constants_view);
++			ERR_FAIL_COND_V(std::holds_alternative<Error>(function_or_err), NS::SharedPtr<MTL::RenderPipelineState>());
++			desc->setVertexFunction(std::get<NS::SharedPtr<MTL::Function>>(function_or_err).get());
++		}
+ 
+-	if (shader->frag) {
+-		Result<NS::SharedPtr<MTL::Function>> function_or_err = _create_function(shader->frag.get(), MTLSTR("main0"), p_specialization_constants);
+-		ERR_FAIL_COND_V(std::holds_alternative<Error>(function_or_err), PipelineID());
+-		desc->setFragmentFunction(std::get<NS::SharedPtr<MTL::Function>>(function_or_err).get());
+-	}
++		if (shader->frag) {
++			Result<NS::SharedPtr<MTL::Function>> function_or_err = _create_function(shader->frag.get(), MTLSTR("main0"), constants_view);
++			ERR_FAIL_COND_V(std::holds_alternative<Error>(function_or_err), NS::SharedPtr<MTL::RenderPipelineState>());
++			desc->setFragmentFunction(std::get<NS::SharedPtr<MTL::Function>>(function_or_err).get());
++		}
+ 
+-	MTL::PipelineOption options = MTL::PipelineOptionNone;
+-	MTL::BinaryArchive *arc = archive.get();
+-	if (arc) {
+-		NS::SharedPtr<NS::Array> archives = NS::TransferPtr(NS::Array::array(reinterpret_cast<NS::Object *const *>(&arc), 1)->retain());
+-		desc->setBinaryArchives(archives.get());
+-		if (archive_fail_on_miss) {
+-			options |= MTL::PipelineOptionFailOnBinaryArchiveMiss;
++		MTL::PipelineOption options = MTL::PipelineOptionNone;
++		MTL::BinaryArchive *arc = archive.get();
++		if (arc) {
++			NS::SharedPtr<NS::Array> archives = NS::TransferPtr(NS::Array::array(reinterpret_cast<NS::Object *const *>(&arc), 1)->retain());
++			desc->setBinaryArchives(archives.get());
++			if (archive_fail_on_miss) {
++				options |= MTL::PipelineOptionFailOnBinaryArchiveMiss;
++			}
+ 		}
+-	}
+ 
+-	NS::Error *error = nullptr;
+-	pipeline->state = NS::TransferPtr(device->newRenderPipelineState(desc.get(), options, nullptr, &error));
+-	pipeline->shader = shader;
++		NS::Error *error = nullptr;
++		NS::SharedPtr<MTL::RenderPipelineState> state = NS::TransferPtr(device->newRenderPipelineState(desc.get(), options, nullptr, &error));
+ 
+-	ERR_FAIL_COND_V_MSG(error != nullptr, PipelineID(), String("error creating pipeline: ") + error->localizedDescription()->utf8String());
+-	ERR_FAIL_COND_V_MSG(!pipeline->state, PipelineID(), "Failed to create render pipeline state");
++		ERR_FAIL_COND_V_MSG(error != nullptr, NS::SharedPtr<MTL::RenderPipelineState>(), String("error creating pipeline: ") + error->localizedDescription()->utf8String());
++		ERR_FAIL_COND_V_MSG(!state, NS::SharedPtr<MTL::RenderPipelineState>(), "Failed to create render pipeline state");
+ 
+-	if (arc) {
+-		if (arc->addRenderPipelineFunctions(desc.get(), &error)) {
+-			archive_count += 1;
+-		} else {
+-			print_error(error->localizedDescription()->utf8String());
++		if (arc) {
++			if (arc->addRenderPipelineFunctions(desc.get(), &error)) {
++				archive_count += 1;
++			} else {
++				print_error(error->localizedDescription()->utf8String());
++			}
+ 		}
++		return state;
++	};
++	if (!Thread::is_main_thread()) {
++		ERR_FAIL_NULL_V(pipeline->get_state(), PipelineID());
+ 	}
+ 
+ 	return PipelineID(pipeline);
+@@ -2210,7 +2223,32 @@ void RenderingDeviceDriverMetal::command_compute_dispatch_indirect(CommandBuffer
+ 
+ // ----- PIPELINE -----
+ 
++// OmniPlay: the renderers create some hundred pipelines at start-up (particles, sky, blurs, every kind of blit), one
++// after another on the main thread, and a game uses few of them. Compiling each when it is first bound takes most of
++// the first launch's wait away. What a worker thread creates is compiled there and then: that is how Godot keeps
++// compiling out of a frame.
+ RDD::PipelineID RenderingDeviceDriverMetal::compute_pipeline_create(ShaderID p_shader, VectorView<PipelineSpecializationConstant> p_specialization_constants) {
++	if (!Thread::is_main_thread()) {
++		return _compute_pipeline_create_now(p_shader, p_specialization_constants);
++	}
++	MDComputeShader *shader = (MDComputeShader *)(p_shader.id);
++	LocalVector<PipelineSpecializationConstant> constants;
++	for (uint32_t i = 0; i < p_specialization_constants.size(); i++) {
++		constants.push_back(p_specialization_constants[i]);
++	}
++	MDComputePipeline *pipeline = new MDComputePipeline(NS::SharedPtr<MTL::ComputePipelineState>());
++	pipeline->compute_state.local = shader->local;
++	pipeline->shader = shader;
++	pipeline->make = [this, p_shader, constants]() {
++		MDComputePipeline *made = (MDComputePipeline *)_compute_pipeline_create_now(p_shader, constants).id;
++		NS::SharedPtr<MTL::ComputePipelineState> state = made ? made->state : NS::SharedPtr<MTL::ComputePipelineState>();
++		delete made;
++		return state;
++	};
++	return PipelineID(pipeline);
++}
++
++RDD::PipelineID RenderingDeviceDriverMetal::_compute_pipeline_create_now(ShaderID p_shader, VectorView<PipelineSpecializationConstant> p_specialization_constants) {
+ 	MDComputeShader *shader = (MDComputeShader *)(p_shader.id);
+ 
+ 	os_signpost_id_t reflect_id = os_signpost_id_make_with_pointer(LOG_INTERVALS, shader);
+@@ -2462,11 +2500,11 @@ uint64_t RenderingDeviceDriverMetal::get_resource_native_handle(DriverResource p
+ 		}
+ 		case DRIVER_RESOURCE_COMPUTE_PIPELINE: {
+ 			MDComputePipeline *pipeline = (MDComputePipeline *)(p_driver_id.id);
+-			return (uint64_t)(uintptr_t)pipeline->state.get();
++			return (uint64_t)(uintptr_t)pipeline->get_state();
+ 		}
+ 		case DRIVER_RESOURCE_RENDER_PIPELINE: {
+ 			MDRenderPipeline *pipeline = (MDRenderPipeline *)(p_driver_id.id);
+-			return (uint64_t)(uintptr_t)pipeline->state.get();
++			return (uint64_t)(uintptr_t)pipeline->get_state();
+ 		}
+ 		default: {
+ 			return 0;
+diff --git a/drivers/metal/rendering_device_driver_metal.h b/drivers/metal/rendering_device_driver_metal.h
+index 3fc39fac..050a857a 100644
+--- a/drivers/metal/rendering_device_driver_metal.h
++++ b/drivers/metal/rendering_device_driver_metal.h
+@@ -458,6 +458,7 @@ public:
+ 	// ----- PIPELINE -----
+ 
+ 	virtual PipelineID compute_pipeline_create(ShaderID p_shader, VectorView<PipelineSpecializationConstant> p_specialization_constants) override final;
++	PipelineID _compute_pipeline_create_now(ShaderID p_shader, VectorView<PipelineSpecializationConstant> p_specialization_constants);
+ 
+ #pragma mark - Raytracing
+ 
+diff --git a/servers/rendering/renderer_rd/renderer_canvas_render_rd.cpp b/servers/rendering/renderer_rd/renderer_canvas_render_rd.cpp
+index fad67ae1..7ec99035 100644
+--- a/servers/rendering/renderer_rd/renderer_canvas_render_rd.cpp
++++ b/servers/rendering/renderer_rd/renderer_canvas_render_rd.cpp
+@@ -2293,6 +2293,28 @@ void RendererCanvasRenderRD::_render_batch_items(RenderTarget p_to_render_target
+ 
+ 	RD::FramebufferFormatID fb_format = RD::get_singleton()->framebuffer_get_format(framebuffer);
+ 
++	// OmniPlay: below, each batch waits for its pipeline, so a scene's shaders compile one after another the first time.
++	// Ask for all of them first (pictures only, which is where games put their shaders) and they compile side by side.
++	for (uint32_t i = 0; i <= state.current_batch_index; i++) {
++		const Batch *batch = &state.canvas_instance_batches[i];
++		if (batch->instance_count == 0 || batch->material_data == nullptr || (batch->command_type != Item::Command::TYPE_RECT && batch->command_type != Item::Command::TYPE_NINEPATCH)) {
++			continue;
++		}
++		CanvasShaderData *shader_data = batch->material_data->shader_data;
++		if (shader_data->version.is_valid() && shader_data->is_valid()) {
++			PipelineKey key; // as in _render_batch
++			key.framebuffer_format_id = fb_format;
++			key.variant = batch->shader_variant;
++			key.render_primitive = batch->render_primitive;
++			key.shader_specialization.use_lighting = batch->use_lighting;
++			key.shader_specialization.use_msdf = batch->use_msdf;
++			key.shader_specialization.use_lcd = batch->use_lcd;
++			key.lcd_blend = batch->has_blend;
++			key.vertex_format_id = shader.quad_vertex_format_id;
++			shader_data->pipeline_hash_map.compile_pipeline(key, key.hash(), RSE::PIPELINE_SOURCE_CANVAS, true);
++		}
++	}
++
+ 	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(framebuffer, clear ? RD::DRAW_CLEAR_COLOR_0 : RD::DRAW_DEFAULT_ALL, clear_color, 1.0f, 0, Rect2(), RDD::BreadcrumbMarker::UI_PASS);
+ 
+ 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, fb_uniform_set, BASE_UNIFORM_SET);

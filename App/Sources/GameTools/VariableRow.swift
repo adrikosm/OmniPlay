@@ -20,7 +20,7 @@ struct SearchField: View {
             if !text.isEmpty {
                 Button { text = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.textTertiary) }
                     .buttonStyle(.plain)
-                    .frame(width: 32, height: 44)
+                    .frame(width: 44, height: 44)
                     .accessibilityLabel("Clear search")
             }
         }
@@ -136,6 +136,9 @@ struct VariableRow: View {
     let error: String?
     /// Long names wrap onto a second and third line instead of being cut in the middle (one-column lists).
     var fullNames = true
+    /// Optional highlight path forwarded when drilling into a container from recursive search.
+    var highlightPath: [String] = []
+    var highlightPreview: String?
     let apply: (ToolOperation) async -> Void
     /// Saves the current value as one of the game's own cheats; nil where that makes no sense (save files).
     var save: (() -> Void)?
@@ -153,32 +156,96 @@ struct VariableRow: View {
     private var watched: Bool { tools.watched[entry.target] != nil }
     private var initial: StateValue? { tools.initialValue(of: entry.target) }
     private var title: String { entry.name.isEmpty ? entry.target.shortDescription : entry.name }
+    private var activeHighlightPath: [String] { entry.matchHint?.relativePath ?? highlightPath }
+    private var activeHighlightPreview: String? { entry.matchHint?.preview ?? highlightPreview }
+
+    /// True when tapping the row should drill straight into `ValueTreeView` instead of opening a leaf detail sheet.
+    private var isNavigableContainer: Bool {
+        switch value {
+        case .list, .dict: return true
+        case .engineObject: return tools.capabilities.contains(.nested) && entry.target.child("") != nil
+        default: return false
+        }
+    }
+
+    private var containerSummary: String {
+        switch value {
+        case let .engineObject(typeName, summary): return summary.isEmpty ? typeName : summary
+        default: return value.shortText
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: Theme.s2) {
-                if initial != nil {
-                    Circle().fill(Theme.accent).frame(width: 6, height: 6).accessibilityLabel("Changed")
-                }
-                Button { open?() } label: {
+            if isNavigableContainer {
+                NavigationLink {
+                    ValueTreeView(
+                        title: title,
+                        target: entry.target,
+                        value: value,
+                        tools: tools,
+                        highlightPath: activeHighlightPath,
+                        highlightPreview: activeHighlightPreview
+                    )
+                } label: {
                     HStack(spacing: Theme.s2) {
-                        Text(title).font(.system(.subheadline, design: .monospaced)).foregroundStyle(Theme.textPrimary)
-                            .lineLimit(fullNames ? 3 : 1)
-                            .truncationMode(.middle)
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: fullNames)
-                        status
+                        if initial != nil {
+                            Circle().fill(Theme.accent).frame(width: 6, height: 6).accessibilityLabel("Changed")
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: Theme.s2) {
+                                Text(title).font(.system(.subheadline, design: .monospaced)).foregroundStyle(Theme.textPrimary)
+                                    .lineLimit(fullNames ? 3 : 1)
+                                    .truncationMode(.middle)
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: fullNames)
+                                status
+                            }
+                            if let hint = entry.matchHint {
+                                let extra = hint.matchCount > 1 ? " (+\(hint.matchCount - 1) more)" : ""
+                                Text("\(hint.preview)\(extra)")
+                                    .font(.system(.caption, design: .monospaced))
+                                    .foregroundStyle(Theme.accent)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                        }
+                        Spacer(minLength: Theme.s2)
+                        HStack(spacing: Theme.s1) {
+                            Text(containerSummary).font(.subheadline).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                            Chevron()
+                        }
                     }
                     .frame(minHeight: 44)
                     .contentShape(.rect)
                 }
-                .buttonStyle(.plain)
-                .disabled(open == nil)
-                .accessibilityHint(open == nil ? "" : "Shows the full name and value")
-                Spacer(minLength: Theme.s2)
-                editor
-                if entry.editable {
-                    menu
+                .buttonStyle(.row)
+                .accessibilityHint("Opens the values inside")
+            } else {
+                HStack(spacing: Theme.s2) {
+                    if initial != nil {
+                        Circle().fill(Theme.accent).frame(width: 6, height: 6).accessibilityLabel("Changed")
+                    }
+                    Button { open?() } label: {
+                        HStack(spacing: Theme.s2) {
+                            Text(title).font(.system(.subheadline, design: .monospaced)).foregroundStyle(Theme.textPrimary)
+                                .lineLimit(fullNames ? 3 : 1)
+                                .truncationMode(.middle)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: fullNames)
+                            status
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(open == nil)
+                    .accessibilityHint(open == nil ? "" : "Shows the full name and value")
+                    Spacer(minLength: Theme.s2)
+                    editor
+                    if entry.editable {
+                        menu
+                    }
                 }
             }
             if let message = invalid ?? error {
@@ -187,7 +254,7 @@ struct VariableRow: View {
         }
         .disabled(pending)
         .padding(.leading, Theme.s4)
-        .padding(.trailing, entry.editable ? Theme.s1 : Theme.s4)
+        .padding(.trailing, (entry.editable && !isNavigableContainer) ? Theme.s1 : Theme.s4)
         .padding(.vertical, 4)
         .frame(minHeight: 52)
         .contentShape(.rect)
@@ -265,7 +332,7 @@ struct VariableRow: View {
         Button(action: action) {
             Image(systemName: symbol).font(.footnote.weight(.bold)).foregroundStyle(Theme.textPrimary)
                 .frame(width: 30, height: 30).background(Theme.fill, in: .circle)
-                .frame(width: 38, height: 44)
+                .frame(width: 44, height: 44)
                 .contentShape(.rect)
         }
         .buttonStyle(PressButtonStyle(scale: 0.88))
@@ -328,7 +395,7 @@ struct VariableRow: View {
     private var menu: some View {
         Menu { menuItems } label: {
             Image(systemName: "ellipsis").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.textTertiary)
-                .frame(width: 40, height: 44).contentShape(.rect)
+                .frame(width: 44, height: 44).contentShape(.rect)
         }
         .tint(Theme.textPrimary)
         .accessibilityLabel("More for \(title)")

@@ -21,15 +21,17 @@ enum Theme {
     // Text (all at least 4.5:1 on the canvas and on glass over it)
     static let textPrimary = Color(hex: 0xF8FAFC)
     static let textSecondary = Color(hex: 0xA9B4C6)
-    static let textTertiary = Color(hex: 0x8391A7)
+    static let textTertiary = Color(hex: 0x93A1B8)
     static let textDisabled = Color(hex: 0x64748B)
 
     // Accent and status
     static let accent = Color(hex: 0x38BDF8)
     static let accentPressed = Color(hex: 0x7DD3FC)
     static let danger = Color(hex: 0xFF453A)
-    /// Error text on a danger-tinted background.
+    /// Error text on a danger-tinted background (WCAG AA compliant).
     static let dangerText = Color(hex: 0xFFB3AE)
+    static let dangerFill = danger.opacity(0.15)
+    static let scrim = Color.black.opacity(0.65)
     static let success = Color(hex: 0x30D158)
 
     // Covers without art
@@ -59,11 +61,11 @@ enum Theme {
 
     /// Motion. Exits run faster than entrances; nothing loops while a game renders.
     /// Content settling in: fade and a 14 pt rise.
-    static let rise: Animation = .timingCurve(0.19, 1, 0.22, 1, duration: 0.9)
+    static let rise: Animation = .timingCurve(0.19, 1, 0.22, 1, duration: 0.45)
     /// Big headlines sliding up from behind their clip.
-    static let mask: Animation = .timingCurve(0.19, 1, 0.22, 1, duration: 1.1)
+    static let mask: Animation = .timingCurve(0.19, 1, 0.22, 1, duration: 0.55)
     /// Bars and meters filling left to right.
-    static let wipe: Animation = .timingCurve(0.77, 0, 0.175, 1, duration: 1.3)
+    static let wipe: Animation = .timingCurve(0.77, 0, 0.175, 1, duration: 0.65)
     /// Sheets, side panels and menus: iOS's own curve, no bounce.
     static let sheet: Animation = .timingCurve(0.32, 0.72, 0, 1, duration: 0.55)
     /// The library's featured title rolling to the next game, in step with the shelf.
@@ -119,7 +121,7 @@ extension Binding {
 struct CanvasBackground: View {
     var body: some View {
         GeometryReader { geo in
-            let w = geo.size.width, h = max(geo.size.height, 1)
+            let w = max(geo.size.width, 1), h = max(geo.size.height, 1)
             ZStack {
                 LinearGradient(
                     stops: [.init(color: Color(hex: 0x0A0C14), location: 0), .init(color: Theme.canvas, location: 0.6)],
@@ -180,6 +182,7 @@ struct Glass<S: InsettableShape>: ViewModifier {
                     }
             }
             .overlay { shape.strokeBorder(Theme.edge.opacity(contrast == .increased ? 0.4 : 0.10), lineWidth: 0.5) }
+            .clipShape(shape)
     }
 }
 
@@ -269,7 +272,7 @@ struct ListRow<Trailing: View>: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.subheadline).foregroundStyle(dimmed ? Theme.textTertiary : Theme.textPrimary)
                 if let subtitle {
-                    Text(subtitle).font(.footnote).foregroundStyle(dimmed ? Theme.textDisabled : Theme.textSecondary)
+                    Text(subtitle).font(.footnote).foregroundStyle(dimmed ? Theme.textTertiary : Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }

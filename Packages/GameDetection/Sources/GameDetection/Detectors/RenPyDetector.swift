@@ -59,6 +59,8 @@ public struct RenPyDetector: Detector {
         let libs = ctx.children("lib", limit: 64).map { $0.realRel.lowercased() }
         if libs.contains(where: { $0.contains("python3.12") }) {
             generation = .renpyPy312
+        } else if let v = version, v.major >= 8 {
+            generation = v.minor >= 4 ? .renpyPy312 : .renpyPy39
         } else if libs.contains(where: { $0.contains("python3.9") || $0.contains("py3-") }) {
             generation = .renpyPy39
         } else if libs
@@ -95,6 +97,9 @@ public struct RenPyDetector: Detector {
             r.partial.warnings.append(.live2dRequiresLicensedCore)
         }
         Self.checkArchives(ctx, id: id, into: &r)
+        if let orientation = Self.orientation(ctx) {
+            r.partial.profileHints["orientation"] = orientation
+        }
         r.partial.version = version
         r.partial.generation = generation
         r.partial.saveFamily = .renpySave
@@ -171,6 +176,23 @@ public struct RenPyDetector: Detector {
             return stem.replacing(/([a-z])([A-Z])/) { "\($0.1) \($0.2)" }.replacing(/[_-]+/, with: " ")
         }
 
+        return nil
+    }
+
+    /// Reads `gui.init(w, h)` or `config.screen_width`/`config.screen_height` so portrait VNs stay portrait.
+    static func orientation(_ ctx: ScanContext) -> String? {
+        for path in ["game/gui.rpy", "game/options.rpy"] {
+            guard let text = ctx.text(path, max: 256 << 10) else { continue }
+            if let m = text.firstMatch(of: /gui\.init\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)/),
+               let w = Int(m.1), let h = Int(m.2), w > 0, h > 0, w != h {
+                return w < h ? "portrait" : "landscape"
+            }
+            if let wm = text.firstMatch(of: /config\.screen_width\s*=\s*(\d+)/),
+               let hm = text.firstMatch(of: /config\.screen_height\s*=\s*(\d+)/),
+               let w = Int(wm.1), let h = Int(hm.1), w > 0, h > 0, w != h {
+                return w < h ? "portrait" : "landscape"
+            }
+        }
         return nil
     }
 }

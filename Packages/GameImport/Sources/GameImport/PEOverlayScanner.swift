@@ -11,6 +11,8 @@ public struct PEPayload: Sendable, Hashable {
         case appendedRar(offset: Int64)
         case cab(offset: Int64)
         case godotPCK(offset: Int64, size: Int64)
+        /// Standalone Flash Projector executable: SWF appended after the PE image with `56 34 12 FA` + u32 size tail.
+        case flashSWF(offset: Int64, size: Int64)
         /// Enigma Virtual Box; `offset` is where the `.enigma1` section starts in the file.
         case enigmaVB(offset: Int64)
     }
@@ -33,15 +35,19 @@ public enum PEOverlayScanner {
         var kind = PEPayload.Kind.none
         if let enigma = pe.enigma1 {
             kind = .enigmaVB(offset: enigma)
+        } else if let pckSection = pe.pckSection {
+            kind = .godotPCK(offset: pckSection.offset, size: pckSection.size)
         } else if let godot = godotTail(tail, size: size) {
             kind = godot
+        } else if let flash = flashProjectorTail(url, tail: tail, overlayOffset: pe.overlayOffset, size: size) {
+            kind = flash
         } else if let appended = appendedArchive(url, overlayOffset: pe.overlayOffset, size: size, tail: tail) {
             kind = appended
         }
         return PEPayload(kind: kind, machine: pe.machine)
     }
 
-    struct Headers { let machine: PEPayload.Machine; let overlayOffset: Int64; let enigma1: Int64? }
+    struct Headers { let machine: PEPayload.Machine; let overlayOffset: Int64; let enigma1: Int64?; let pckSection: (offset: Int64, size: Int64)? }
 
     static func parseHeaders(_ h: Data, fileSize: Int64) -> Headers? {
         func u16(_ o: Int) -> UInt16? {
@@ -59,19 +65,22 @@ public enum PEOverlayScanner {
         let table = e + 24 + Int(optSize)
         var overlay = Int64(sizeOfHeaders)
         var enigma1: Int64?
+        var pckSection: (offset: Int64, size: Int64)?
         for i in 0 ..< Int(min(sections, 96)) {
             let s = table + i * 40
             guard s + 40 <= h.count, let raw = u32(s + 16), let ptr = u32(s + 20) else { break }
             let name = String(bytes: h[h.startIndex + s ..< h.startIndex + s + 8].prefix { $0 != 0 }, encoding: .ascii) ?? ""
             if name == ".enigma1" {
                 enigma1 = Int64(ptr)
+            } else if name == "pck", raw > 16 {
+                pckSection = (Int64(ptr), Int64(raw))
             }
             if raw > 0 {
                 overlay = max(overlay, Int64(ptr) + Int64(raw))
             }
         }
         guard overlay <= fileSize else { return nil } // truncated image
-        return Headers(machine: machine, overlayOffset: overlay, enigma1: enigma1)
+        return Headers(machine: machine, overlayOffset: overlay, enigma1: enigma1, pckSection: pckSection)
     }
 
     private static func readTail(_ url: URL, size: Int64) throws -> Data {
@@ -82,15 +91,48 @@ public enum PEOverlayScanner {
         return try h.read(upToCount: want) ?? Data()
     }
 
-    /// Godot embeds the PCK after the image and finishes the file with `u64 pck size` + `GDPC`.
+    /// Godot embeds the PCK after the image and finishes with `u64 pck size` + `GDPC` (or before an Authenticode
+    /// signature appended at the end of the file).
     static func godotTail(_ tail: Data, size: Int64) -> PEPayload.Kind? {
-        guard tail.count >= 12, tail.suffix(4).elementsEqual("GDPC".utf8) else { return nil }
-        let raw = tail.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: tail.count - 12, as: UInt64.self) }.littleEndian
-        // The size is the file's claim: `Int64(exactly:)`, since a value past Int64.max would trap a plain conversion.
-        guard let pckSize = Int64(exactly: raw) else { return nil }
-        let offset = size - 12 - pckSize
-        guard pckSize > 0, offset >= 0 else { return nil }
-        return .godotPCK(offset: offset, size: pckSize)
+        guard tail.count >= 12 else { return nil }
+        let magic = Data("GDPC".utf8)
+        let tailBase = size - Int64(tail.count)
+        var searchEnd = tail.endIndex
+        while let range = tail[tail.startIndex ..< searchEnd].range(of: magic, options: .backwards) {
+            let magicRel = range.lowerBound - tail.startIndex
+            if magicRel >= 8 {
+                let raw = tail.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: magicRel - 8, as: UInt64.self) }.littleEndian
+                if let pckSize = Int64(exactly: raw), pckSize > 0 {
+                    let magicFileOffset = tailBase + Int64(magicRel)
+                    let offset = magicFileOffset - 8 - pckSize
+                    if offset >= 0 {
+                        return .godotPCK(offset: offset, size: pckSize)
+                    }
+                }
+            }
+            searchEnd = range.lowerBound
+        }
+        return nil
+    }
+
+    /// Flash Projector executables append the SWF followed by `[0x56, 0x34, 0x12, 0xFA]` and a little-endian u32 SWF size.
+    static func flashProjectorTail(_ url: URL, tail: Data, overlayOffset: Int64, size: Int64) -> PEPayload.Kind? {
+        guard tail.count >= 8 else { return nil }
+        let footRel = tail.count - 8
+        let footer = tail.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: footRel, as: UInt32.self) }.littleEndian
+        guard footer == 0xFA12_3456 else { return nil }
+        let swfSize = Int64(tail.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: footRel + 4, as: UInt32.self) }.littleEndian)
+        let swfOffset = size - 8 - swfSize
+        guard swfSize >= 8, swfOffset >= overlayOffset, swfOffset >= 0 else { return nil }
+        guard let h = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? h.close() }
+        do {
+            try h.seek(toOffset: UInt64(swfOffset))
+            guard let header = try h.read(upToCount: 8), ContainerSniffer.isSWF(header) else { return nil }
+            return .flashSWF(offset: swfOffset, size: swfSize)
+        } catch {
+            return nil
+        }
     }
 
     /// Looks at the first 4 KiB of the overlay for an archive signature, then for a ZIP end record in the tail.

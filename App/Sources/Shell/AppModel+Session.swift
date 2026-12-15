@@ -37,6 +37,13 @@ extension AppModel {
 
     func isLowMemory(_ id: GameID) -> Bool { hint("devicePixelRatio", for: id) == "1" }
 
+    /// Opt-in per-game external network access for CDN-dependent web games (blocked by default).
+    func setAllowExternalNetwork(_ on: Bool, for id: GameID) {
+        remember(hint: "allowExternalNetwork", value: on ? "true" : "", for: id)
+    }
+
+    func allowsExternalNetwork(_ id: GameID) -> Bool { hint("allowExternalNetwork", for: id) == "true" }
+
     /// Stores a per-game runtime choice, re-resolves against it and persists the new selection.
     func chooseRuntime(_ runtime: RuntimeIdentifier?, for id: GameID) async -> RuntimeResolution? {
         guard let store, var snapshot = Self.snapshot(for: id, paths: paths) else { return nil }
@@ -153,25 +160,39 @@ extension AppModel {
         return versions
     }
 
+    private static let recheckStampKey = "omniplay.recheck.detectionVersions"
+
     /// Once per app update: re-checks, one at a time, each game whose stored report was written with other detector or
-    /// preparation versions. Only a clean re-check writes the new versions, so a pass the app is killed in resumes at
-    /// the next launch. Games that became playable are announced on the Library.
+    /// preparation versions. Short-circuits immediately when this build's detector versions already completed a full pass.
     func recheckLibrary(store: GameStore) async {
-        let paths = paths
         let current = Self.currentDetectionVersions
+        let stamp = current.keys.sorted().map { "\($0)=\(current[$0] ?? 0)" }.joined(separator: ",")
+        if UserDefaults.standard.string(forKey: Self.recheckStampKey) == stamp {
+            return
+        }
+        let paths = paths
         let due = await Task.detached(priority: .utility) {
             ((try? store.games.fetchAll(limit: 10000)) ?? []).filter { Self.snapshot(for: $0.id, paths: paths)?.report.detectorVersions != current }
         }.value
         var playable: [GameRecord] = []
-        for game in due where game.id != playing?.id {
+        var allClean = true
+        for game in due {
+            if game.id == playing?.id {
+                allClean = false
+                continue
+            }
             do {
                 if case let .checked(wasPlayable, snapshot, _)? = try await recheck(game.id), !wasPlayable,
                    snapshot.report.outcome.isPlayableClass, let record = try store.games.fetch(id: game.id) {
                     playable.append(record)
                 }
             } catch {
-                OPLog.log(.ui, .error, "re-check of \(game.title) failed: \(error)", session: HostSession.shared.sessionID)
+                allClean = false
+                OPLog.log(.ui, .error, "re-check of \(game.id) failed: \(error)", session: HostSession.shared.sessionID)
             }
+        }
+        if allClean {
+            UserDefaults.standard.set(stamp, forKey: Self.recheckStampKey)
         }
         if !playable.isEmpty {
             nowPlayable = playable

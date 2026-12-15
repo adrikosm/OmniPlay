@@ -41,10 +41,13 @@
   }
   const ENDPOINT = "/__omniplay/decode-audio";
   const isOggVorbis = (buffer) => {
-    if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < 35) return false;
-    const b = new Uint8Array(buffer, 0, 35);
-    return b[0] === 0x4f && b[1] === 0x67 && b[2] === 0x67 && b[3] === 0x53 && b[28] === 0x01 &&
-      String.fromCharCode(b[29], b[30], b[31], b[32], b[33], b[34]) === "vorbis";
+    if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < 28) return false;
+    const b = new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 300));
+    if (b[0] !== 0x4f || b[1] !== 0x67 || b[2] !== 0x67 || b[3] !== 0x53) return false;
+    const start = 27 + b[26];
+    if (b.length < start + 7) return false;
+    return b[start] === 0x01 &&
+      String.fromCharCode(b[start + 1], b[start + 2], b[start + 3], b[start + 4], b[start + 5], b[start + 6]) === "vorbis";
   };
 
   // Small sound effects (battles, menus) are re-fetched and re-decoded by RPG Maker MV on every play. Cache their
@@ -127,7 +130,7 @@
   const rewrite = (value) => {
     try {
       const url = new URL(String(value), location.href);
-      if (url.origin !== location.origin || !/\.ogg$/i.test(url.pathname) || url.searchParams.has("omniplay")) return value;
+      if (url.origin !== location.origin || !/\.(ogg|oga)$/i.test(url.pathname) || url.searchParams.has("omniplay")) return value;
       url.searchParams.set("omniplay", "pcm");
       return url.href;
     } catch (_) { return value; }
@@ -166,12 +169,20 @@
     Object.defineProperty(media, "src", { configurable: true, enumerable: src.enumerable, get: src.get,
       set(value) { track(this); unpark(this); src.set.call(this, rewrite(value)); } });
   }
+  const sourceProto = window.HTMLSourceElement && HTMLSourceElement.prototype;
+  const sourceSrc = sourceProto && Object.getOwnPropertyDescriptor(sourceProto, "src");
+  if (sourceSrc && sourceSrc.set) {
+    Object.defineProperty(sourceProto, "src", { configurable: true, enumerable: sourceSrc.enumerable, get: sourceSrc.get,
+      set(value) { sourceSrc.set.call(this, rewrite(value)); } });
+  }
   const setAttribute = Element.prototype.setAttribute;
   Element.prototype.setAttribute = function (name, value) {
-    if (this instanceof HTMLMediaElement && String(name).toLowerCase() === "src") {
+    if (String(name).toLowerCase() === "src" && (this instanceof HTMLMediaElement || this instanceof HTMLSourceElement)) {
       value = rewrite(value);
-      track(this);
-      unpark(this);
+      if (this instanceof HTMLMediaElement) {
+        track(this);
+        unpark(this);
+      }
     }
     return setAttribute.call(this, name, value);
   };

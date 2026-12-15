@@ -1,7 +1,7 @@
 OmniPlay third-party components
 ================================
 
-Each component is listed with version, licence and the path of the full licence text under LICENSES/.
+Each component is listed with version, license and the path of the full license text under LICENSES/.
 Patches applied to GPL/LGPL components are published in this repository. Pinned sources live as git
 submodules under Native/; prebuilt outputs are never committed.
 
@@ -70,12 +70,20 @@ ScummVM 2026.3.0 — GPL-3.0-or-later — LICENSES/scummvm.txt
   mkxp-z dependency release; FluidSynth as the app's shared dylib. ScummVM's engine data, themes and fonts ship inside
   the framework. https://www.scummvm.org/  https://github.com/scummvm/scummvm
 
-Godot Engine 4.7.2 and 3.6.3 — MIT — LICENSES/godot.txt
-  Imported Godot 4 and Godot 3 games (.pck exports). Two frameworks (Godot, Godot3) built by Scripts/native/build-godot.sh
-  and build-godot3.sh from the Native/godot/src and Native/godot3/src submodules (release export templates), each with
-  OmniPlay's host shim compiled in as a module (Native/godot/modules/omniplay, Native/godot3/modules/omniplay). Their
-  bundled third-party components (FreeType, HarfBuzz, libpng, zstd, mbedTLS, and others) are listed in each release's
-  COPYRIGHT.txt, reproduced in the same file. https://godotengine.org/  https://github.com/godotengine/godot
+Godot Engine 4.7.2, 4.4.1 and 3.6.3 — MIT — LICENSES/godot.txt
+  Imported Godot 4 and Godot 3 games (.pck exports). Three frameworks (Godot, Godot44, Godot3) built by
+  Scripts/native/build-godot.sh, build-godot44.sh and build-godot3.sh from Native/godot/src, Native/godot44/src
+  and Native/godot3/src submodules (release export templates), each with OmniPlay's host shim compiled in as a module.
+  Their bundled third-party components (FreeType, HarfBuzz, libpng, zstd, mbedTLS, and others) are listed in each
+  release's COPYRIGHT.txt, reproduced in the same file. https://godotengine.org/  https://github.com/godotengine/godot
+
+KrKr2Web / KiriKiri 2 (Kirikiroid2 WebAssembly build) — GPL-2.0-or-later / zlib — LICENSES/mkxp-z.txt
+  KiriKiri 2/Z visual novel runtime compiled to WebAssembly by Scripts/native/build-kirikiri.sh from the
+  Native/kirikiri/src submodule and served locally inside the web runtime. https://github.com/zeas2/Kirikiroid2
+
+Ruffle 0.8.0 (WebAssembly selfhosted build) — MIT / Apache-2.0 — LICENSES/ruffle.txt
+  Adobe Flash Player (.swf) emulator compiled to WebAssembly, fetched and pinned by sha256 via
+  Scripts/native/build-ruffle.sh and served locally inside the web runtime. https://ruffle.rs/  https://github.com/ruffle-rs/ruffle
 
 Spine Runtimes 4.3 (spine-cpp, spine-godot) — Spine Runtimes License — LICENSES/spine-runtimes.txt
   Compiled into the Godot 4.7 framework as the spine_godot module by Scripts/native/build-godot.sh from the

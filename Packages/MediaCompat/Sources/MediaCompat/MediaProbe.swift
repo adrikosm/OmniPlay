@@ -13,7 +13,7 @@ public struct MediaProbeResult: Codable, Sendable, Hashable {
     public let container: MediaContainer
     public let video: VideoCodec?
     public let audio: AudioCodec?
-    public let hasAlpha: Bool
+    public var hasAlpha: Bool
     public var bytes: Int64 = 0
     /// H.264 or HEVC that Apple's decoders refuse all the same: 10-bit, 4:2:2 or 4:4:4 H.264, or HEVC tagged `hev1`
     /// rather than `hvc1`. WebKit plays those black or not at all.

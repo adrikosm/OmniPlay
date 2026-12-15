@@ -18,6 +18,9 @@ init 999 python hide:
     if hasattr(config, "has_sync"):
         config.has_sync = False
 
+    # Autosaves that survive leaving through the host, the background and an app that is ended at any moment.
+    omniplay_host.install_saves()
+
     config.periodic_callbacks.append(omniplay_host.periodic)
 
     # Developer switches the player turned on in Ren'Py Tools; the game's own files stay as they are.

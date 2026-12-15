@@ -93,7 +93,8 @@ public struct RuntimeResolver: Sendable {
         var notBuilt: [RuntimeCandidate] = []
         for c in candidates {
             guard let desc = await registry.descriptor(for: c.runtime) else { continue }
-            if desc.availability == .notBuilt {
+            if desc.availability == .notBuilt
+                || (!desc.supportedFamilies.isEmpty && !desc.supportedFamilies.contains(d.engine) && !res.manualOverride) {
                 notBuilt.append(c); continue
             }
             chosen = (c, desc)

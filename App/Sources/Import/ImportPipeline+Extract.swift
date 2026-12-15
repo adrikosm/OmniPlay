@@ -41,6 +41,8 @@ extension ImportPipeline {
         } catch let ExtractionError.entry(_, m) where m.localizedCaseInsensitiveContains("passphrase") {
             // A 7z with encrypted file names cannot even be listed without the password.
             throw passphrase == nil ? ImportFailure.passwordRequired : ImportFailure.passwordIncorrect
+        } catch let e as ExtractionError {
+            throw Self.failure(e)
         }
         if pre.encrypted, passphrase == nil {
             throw ImportFailure.passwordRequired
@@ -122,14 +124,14 @@ extension ImportPipeline {
         var totals = RunningTotals()
         var copied: Int64 = 0
         var lastReport = Date.distantPast
-        var pending: [(URL, String)] = []
+        var pending: [(URL, String, Int64)] = []
         let cursor = try LazyDirectoryWalker.Cursor(root: source, skipHidden: false)
         repeat {
             let more = try walkSlice(cursor: cursor, stagedRoot: stagedRoot, validator: validator, totals: &totals, pending: &pending)
-            for (url, rel) in pending {
+            for (url, rel, size) in pending {
                 try Task.checkCancellation()
-                try await ChunkedCopier.copy(from: url, to: stagedRoot.appending(path: rel))
-                copied += fileSize(url) ?? 0
+                try await APFSClone.clone(from: url, to: stagedRoot.appending(path: rel), sync: false)
+                copied += size
                 if Date.now.timeIntervalSince(lastReport) > 0.2 {
                     lastReport = .now
                     await txn.transition(to: .staging(.init(completedBytes: copied, totalBytes: totalBytes, currentItem: rel)))
@@ -150,7 +152,7 @@ extension ImportPipeline {
         stagedRoot: URL,
         validator: EntryValidator,
         totals: inout RunningTotals,
-        pending: inout [(URL, String)]
+        pending: inout [(URL, String, Int64)]
     ) throws -> Bool {
         while pending.count < 64 {
             let next = try autoreleasepool { try cursor.next() }
@@ -163,7 +165,7 @@ extension ImportPipeline {
                 if entry.isDirectory {
                     try FileManager.default.createDirectory(at: stagedRoot.appending(path: rel), withIntermediateDirectories: true)
                 } else {
-                    pending.append((entry.url, rel))
+                    pending.append((entry.url, rel, entry.fileSize))
                 }
             }
         }

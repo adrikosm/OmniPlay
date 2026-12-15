@@ -1,0 +1,110 @@
+diff --git a/drivers/unix/dir_access_unix.cpp b/drivers/unix/dir_access_unix.cpp
+index b1139b7..8eec062 100644
+--- a/drivers/unix/dir_access_unix.cpp
++++ b/drivers/unix/dir_access_unix.cpp
+@@ -49,6 +49,8 @@
+ #include <mntent.h>
+ #endif
+ 
++#include "op_files.h"
++
+ Error DirAccessUnix::list_dir_begin() {
+ 	list_dir_end(); //close any previous dir opening!
+ 
+@@ -410,7 +412,7 @@ Error DirAccessUnix::rename(String p_path, String p_new_path) {
+ 		p_new_path = p_new_path.left(-1);
+ 	}
+ 
+-	int res = ::rename(p_path.utf8().get_data(), p_new_path.utf8().get_data());
++	int res = op_files_rename(p_path.utf8().get_data(), p_new_path.utf8().get_data());
+ 	if (res != 0 && errno == EXDEV) { // Cross-device move, use copy and remove.
+ 		Error err = OK;
+ 		err = copy(p_path, p_new_path);
+@@ -440,9 +442,9 @@ Error DirAccessUnix::remove(String p_path) {
+ 
+ 	int err;
+ 	if (S_ISDIR(flags.st_mode) && !is_link(p_path)) {
+-		err = ::rmdir(p_path.utf8().get_data());
++		err = op_files_rmdir(p_path.utf8().get_data());
+ 	} else {
+-		err = ::unlink(p_path.utf8().get_data());
++		err = op_files_unlink(p_path.utf8().get_data());
+ 	}
+ 	if (err != 0) {
+ 		return FAILED;
+diff --git a/drivers/unix/file_access_unix.cpp b/drivers/unix/file_access_unix.cpp
+index 9999a31..2daa51b 100644
+--- a/drivers/unix/file_access_unix.cpp
++++ b/drivers/unix/file_access_unix.cpp
+@@ -46,6 +46,8 @@
+ #include <stdlib.h>
+ #endif
+ 
++#include "op_files.h"
++
+ void FileAccessUnix::check_errors(bool p_write) const {
+ 	ERR_FAIL_NULL_MSG(f, "File must be opened before use.");
+ 
+@@ -132,7 +134,7 @@ Error FileAccessUnix::open_internal(const String &p_path, int p_mode_flags) {
+ 		f = fdopen(fd, mode_string);
+ 		if (f == nullptr) {
+ 			// Delete temp file and close descriptor if open failed.
+-			::unlink(cs.ptr());
++			op_files_unlink(cs.ptr());
+ 			::close(fd);
+ 			last_error = ERR_FILE_CANT_OPEN;
+ 			return last_error;
+@@ -179,7 +181,7 @@ void FileAccessUnix::_close() {
+ 	}
+ 
+ 	if (!save_path.is_empty()) {
+-		int rename_error = rename(path.utf8().get_data(), save_path.utf8().get_data());
++		int rename_error = op_files_rename(path.utf8().get_data(), save_path.utf8().get_data());
+ 
+ 		if (rename_error && close_fail_notify) {
+ 			close_fail_notify(save_path);
+diff --git a/drivers/unix/op_files.h b/drivers/unix/op_files.h
+new file mode 100644
+index 0000000..a781d31
+--- /dev/null
++++ b/drivers/unix/op_files.h
+@@ -0,0 +1,39 @@
++// OmniPlay: every path goes through op_files_* (modules/omniplay, op_godot_files.inc), which gives a desktop game the
++// folders it expects of a PC and finds names in any case.
++
++#pragma once
++
++#include <dirent.h>
++#include <stdio.h>
++#include <sys/stat.h>
++#include <sys/statvfs.h>
++#include <unistd.h>
++
++extern "C" {
++int op_files_stat(const char *p, struct stat *st);
++int op_files_lstat(const char *p, struct stat *st);
++int op_files_statvfs(const char *p, struct statvfs *st);
++int op_files_access(const char *p, int mode);
++FILE *op_files_fopen(const char *p, const char *mode);
++int op_files_mkdir(const char *p, mode_t mode);
++int op_files_chdir(const char *p);
++char *op_files_getcwd(char *buffer, size_t size);
++int op_files_rename(const char *from, const char *to);
++int op_files_unlink(const char *p);
++int op_files_rmdir(const char *p);
++DIR *op_files_opendir(const char *p);
++struct dirent *op_files_readdir(DIR *dir);
++int op_files_closedir(DIR *dir);
++}
++
++#define stat(p, st) op_files_stat(p, st)
++#define lstat(p, st) op_files_lstat(p, st)
++#define statvfs(p, st) op_files_statvfs(p, st)
++#define access(p, mode) op_files_access(p, mode)
++#define fopen(p, mode) op_files_fopen(p, mode)
++#define mkdir(p, mode) op_files_mkdir(p, mode)
++#define chdir(p) op_files_chdir(p)
++#define getcwd(buffer, size) op_files_getcwd(buffer, size)
++#define opendir(p) op_files_opendir(p)
++#define readdir(dir) op_files_readdir(dir)
++#define closedir(dir) op_files_closedir(dir)

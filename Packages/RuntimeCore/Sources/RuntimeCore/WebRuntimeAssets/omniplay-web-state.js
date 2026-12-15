@@ -129,8 +129,114 @@
   }
 
   function entry(a, t, name, v, w) {
-    return { target: t, name: name, value: w === SKIP ? null : w, editable: isLeaf(v),
+    var e = { target: t, name: name, value: w === SKIP ? null : w, editable: isLeaf(v),
       persistent: !!(a.persistent && a.persistent[t.root]) };
+    if (w === SKIP && v && typeof v === 'object') {
+      var ctor = v.constructor && v.constructor.name ? v.constructor.name : 'Object';
+      var count = Array.isArray(v) ? v.length : (v instanceof Map || v instanceof Set) ? v.size : Object.keys(v).length;
+      e.objectType = ctor;
+      e.summary = count + (count === 1 ? ' item' : ' items');
+    }
+    return e;
+  }
+  function isContainer(v) {
+    return v !== null && typeof v === 'object' && !(typeof Node !== 'undefined' && v instanceof Node) && v !== window;
+  }
+  function childPairs(v) {
+    var pairs = [];
+    if (!isContainer(v)) return pairs;
+    if (Array.isArray(v)) {
+      for (var i = 0; i < v.length; i++) pairs.push([String(i), v[i]]);
+    } else if (v instanceof Set) {
+      var idx = 0;
+      v.forEach(function (x) { pairs.push([String(idx++), x]); });
+    } else if (v instanceof Map) {
+      v.forEach(function (x, k) { pairs.push([String(k), x]); });
+    } else {
+      Object.keys(v).sort().forEach(function (k) {
+        try {
+          var val = v[k];
+          if (typeof val !== 'function') pairs.push([k, val]);
+        } catch (e) {}
+      });
+    }
+    return pairs;
+  }
+  function childrenOf(a, t, offset, size) {
+    var v = read(a, t);
+    var pairs = childPairs(v);
+    var basePath = t.path || [];
+    var slice = pairs.slice(offset, offset + size).map(function (pair) {
+      var childPath = basePath.concat([pair[0]]);
+      var childVal = pair[1];
+      var w = wire(childVal, 1);
+      return entry(a, { kind: 'path', root: t.root, path: childPath }, pair[0], childVal, w);
+    });
+    return { entries: slice, hasMore: offset + size < pairs.length, total: pairs.length };
+  }
+  function valueMatches(v, q, qNum) {
+    if (typeof v === 'string') return v.toLowerCase().indexOf(q) >= 0;
+    if (typeof v === 'boolean') {
+      return v ? (q === 'true' || q === 'on') : (q === 'false' || q === 'off');
+    }
+    if (typeof v === 'number' && isFinite(v)) {
+      var s = String(v);
+      return s === qNum || (qNum.length >= 2 && s.indexOf(qNum) === 0);
+    }
+    return false;
+  }
+  function searchStore(a, category, query, names, values, offset, size) {
+    if (category !== 'store') throw new Error('category not available here: ' + category);
+    var q = String(query || '').trim().toLowerCase();
+    var qNum = q.replace(/,/g, '');
+    if (!q) {
+      var all = entries(a, category, '');
+      return { entries: all.slice(offset, offset + size), hasMore: offset + size < all.length, total: all.length };
+    }
+    var seen = new WeakSet();
+    var queue = [];
+    Object.keys(a.roots).forEach(function (root) {
+      var r = a.roots[root]();
+      if (!r) return;
+      Object.keys(r).sort().forEach(function (k) {
+        var v;
+        try { v = r[k]; } catch (e) { return; }
+        if ((a.hidden && a.hidden(k, v)) || typeof v === 'function') return;
+        queue.push({ root: root, path: [k], name: label(root, k), key: k, value: v, depth: 0 });
+      });
+    });
+    var hits = [];
+    var visited = 0;
+    var MAX_VISITED = 4000;
+    var MAX_DEPTH = 6;
+    var MAX_HITS = 500;
+    var head = 0;
+    while (head < queue.length && visited < MAX_VISITED && hits.length < MAX_HITS) {
+      var node = queue[head++];
+      visited++;
+      var nameHit = names && (node.key.toLowerCase().indexOf(q) >= 0 || node.name.toLowerCase().indexOf(q) >= 0);
+      var valHit = values && isLeaf(node.value) && valueMatches(node.value, q, qNum);
+      if (nameHit || valHit) {
+        var w = wire(node.value, 1);
+        hits.push(entry(a, { kind: 'path', root: node.root, path: node.path }, node.name, node.value, w));
+      }
+      if (node.depth < MAX_DEPTH && isContainer(node.value) && !seen.has(node.value)) {
+        seen.add(node.value);
+        var pairs = childPairs(node.value);
+        for (var i = 0; i < pairs.length && i < 200; i++) {
+          var ck = pairs[i][0], cv = pairs[i][1];
+          queue.push({
+            root: node.root,
+            path: node.path.concat([ck]),
+            name: node.name + '.' + ck,
+            key: ck,
+            value: cv,
+            depth: node.depth + 1
+          });
+        }
+      }
+    }
+    return { entries: hits.slice(offset, offset + size), hasMore: offset + size < hits.length, total: hits.length };
   }
   function label(root, key) {
     return root === '$' || root === '_' ? root + key : root === 'window' ? key : root + '.' + key;
@@ -218,8 +324,12 @@
       switch (request.op) {
         case 'list': {
           var all = entries(a, request.category, request.query);
-          return { entries: all.slice(request.offset, request.offset + request.size), hasMore: request.offset + request.size < all.length };
+          return { entries: all.slice(request.offset, request.offset + request.size), hasMore: request.offset + request.size < all.length, total: all.length };
         }
+        case 'children':
+          return childrenOf(a, request.target, request.offset || 0, request.size || 200);
+        case 'search':
+          return searchStore(a, request.category, request.query, request.names !== false, request.values !== false, request.offset || 0, request.size || 200);
         case 'get': {
           var v = read(a, request.target);
           return { entries: [entry(a, request.target, '', v, wire(v, 2))], hasMore: false };

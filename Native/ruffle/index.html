@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>OmniPlay Flash</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #000;
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  #stage {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #000;
+  }
+  ruffle-player {
+    width: 100%;
+    height: 100%;
+    display: block;
+    outline: none;
+  }
+  #error {
+    display: none;
+    color: #f4f4f6;
+    font: 15px/1.45 -apple-system, BlinkMacSystemFont, sans-serif;
+    padding: 24px;
+    max-width: 440px;
+    text-align: center;
+  }
+</style>
+<script>
+(() => {
+  // Canonicalize Ruffle SharedObject localStorage keys so saves survive loopback port changes and stay well
+  // under OmniPlay's 128-byte SaveKey filename limit (`ls.` + base64url(key) <= 128 => raw key <= 93 bytes).
+  const proto = Storage.prototype;
+  const origGet = proto.getItem;
+  const origSet = proto.setItem;
+  const origRemove = proto.removeItem;
+  const hostPrefix = /^(?:https?:\/\/)?(?:127\.0\.0\.1|localhost)(?::\d+)?\//i;
+  const fnv1a = (s) => {
+    let h1 = 0x811c9dc5, h2 = 0x01000193;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      h1 ^= c; h1 = Math.imul(h1, 0x01000193);
+      h2 ^= c + i; h2 = Math.imul(h2, 0x85ebca6b);
+    }
+    return ((h1 >>> 0).toString(36) + (h2 >>> 0).toString(36)).slice(0, 12);
+  };
+  const canon = (raw) => {
+    const k = String(raw);
+    if (k.startsWith("rfl:") && k.length <= 80) return k;
+    let stripped = k.replace(hostPrefix, "");
+    if (stripped.startsWith("//")) stripped = stripped.replace(/^\/+/, "");
+    const clean = "rfl:" + stripped;
+    if (new TextEncoder().encode(clean).length <= 80) return clean;
+    const tail = stripped.replace(/[^A-Za-z0-9._-]/g, "_").slice(-32);
+    return "rfl:" + fnv1a(stripped) + ":" + tail;
+  };
+  proto.getItem = function (key) {
+    if (this === window.localStorage) {
+      const v = origGet.call(this, canon(key));
+      return v !== null ? v : origGet.call(this, key);
+    }
+    return origGet.call(this, key);
+  };
+  proto.setItem = function (key, value) {
+    if (this === window.localStorage) return origSet.call(this, canon(key), value);
+    return origSet.call(this, key, value);
+  };
+  proto.removeItem = function (key) {
+    if (this === window.localStorage) {
+      origRemove.call(this, canon(key));
+      return origRemove.call(this, key);
+    }
+    return origRemove.call(this, key);
+  };
+
+  const params = new URLSearchParams(window.location.search);
+  const swfRel = (params.get("swf") || "").replace(/^\/+/, "");
+  const swfUrl = "/" + swfRel.split("/").map(encodeURIComponent).join("/");
+  const lastSlash = swfUrl.lastIndexOf("/");
+  const baseUrl = lastSlash >= 0 ? swfUrl.slice(0, lastSlash + 1) : "/";
+
+  // AS3 games load Adobe's shared libraries (.swz) from Adobe's site, then from beside the SWF, and run no code
+  // without them. The game's own copy is used when it has one, else the one bundled with the engine.
+  const nativeFetch = window.fetch;
+  window.fetch = async (input, init) => {
+    const url = new URL(input.url ?? input, location.href);
+    const name = url.pathname.split("/").pop();
+    if (!/\.swz$/i.test(name)) return nativeFetch(input, init);
+    const own = await nativeFetch(url.origin === location.origin ? url.pathname : baseUrl + name);
+    return own.ok ? own : nativeFetch("/__omniplay_ruffle/swz/" + name);
+  };
+
+  window.__OMNIPLAY_SWF__ = { url: swfUrl, base: baseUrl };
+  window.RufflePlayer = window.RufflePlayer || {};
+  window.RufflePlayer.config = {
+    publicPath: "/__omniplay_ruffle/",
+    autoplay: "on",
+    unmuteOverlay: "hidden",
+    backgroundColor: "#000000",
+    letterbox: "on",
+    scale: "showAll",
+    forceScale: true,
+    contextMenu: "off",
+    splashScreen: false,
+    allowScriptAccess: false,
+    openUrlMode: "confirm",
+    quality: "high", // Ruffle picks low on any phone
+    base: baseUrl
+  };
+})();
+</script>
+<script src="/__omniplay_ruffle/ruffle.js"></script>
+</head>
+<body>
+<div id="stage">
+  <div id="error"></div>
+</div>
+<script>
+(() => {
+  const stage = document.getElementById("stage");
+  const errEl = document.getElementById("error");
+  const showError = (msg) => {
+    errEl.textContent = msg;
+    errEl.style.display = "block";
+    document.dispatchEvent(new Event("omniplay:booted"));
+  };
+
+  const info = window.__OMNIPLAY_SWF__;
+  if (!info || !info.url || info.url === "/") {
+    showError("No Flash (.swf) entry file specified.");
+    return;
+  }
+
+  const start = async () => {
+    try {
+      const ruffle = window.RufflePlayer?.newest();
+      if (!ruffle) {
+        showError("Ruffle player failed to initialize.");
+        return;
+      }
+      const player = ruffle.createPlayer();
+      player.tabIndex = 0;
+      stage.appendChild(player);
+      window.__omniplayRufflePlayer = player;
+
+      const focusPlayer = () => {
+        try { player.focus({ preventScroll: true }); } catch {}
+      };
+      window.addEventListener("pointerdown", focusPlayer, { passive: true });
+      document.addEventListener("omniplay:pause", () => {
+        try { player.pause(); } catch {}
+      });
+      document.addEventListener("omniplay:resume", () => {
+        try { player.play(); } catch {}
+        focusPlayer();
+      });
+
+      await player.load({ url: info.url, base: info.base });
+      focusPlayer();
+      document.dispatchEvent(new Event("omniplay:booted"));
+    } catch (e) {
+      console.error("[omniplay-ruffle] load failed:", e);
+      showError("Could not start Flash game: " + (e?.message || String(e)));
+    }
+  };
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", start, { once: true });
+  } else {
+    start();
+  }
+})();
+</script>
+</body>
+</html>

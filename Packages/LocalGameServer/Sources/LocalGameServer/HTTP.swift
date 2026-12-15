@@ -57,11 +57,14 @@ public struct HTTPResponse: Sendable {
     public var status: Int
     public var headers: [(String, String)]
     public var body: HTTPBody
+    /// True when the response represents an immutable game asset safe for the server's small-file LRU cache.
+    public var isCacheable: Bool = false
 
-    public init(status: Int, headers: [(String, String)] = [], body: HTTPBody = .empty) {
+    public init(status: Int, headers: [(String, String)] = [], body: HTTPBody = .empty, isCacheable: Bool = false) {
         self.status = status
         self.headers = headers
         self.body = body
+        self.isCacheable = isCacheable
     }
 
     public static func text(_ status: Int, _ message: String) -> HTTPResponse {
@@ -84,9 +87,12 @@ public struct HTTPResponse: Sendable {
         case 403: "Forbidden"
         case 404: "Not Found"
         case 405: "Method Not Allowed"
+        case 409: "Conflict"
         case 413: "Content Too Large"
         case 416: "Range Not Satisfiable"
+        case 429: "Too Many Requests"
         case 431: "Request Header Fields Too Large"
+        case 500: "Internal Server Error"
         case 503: "Service Unavailable"
         default: "Status \(status)"
         }
@@ -107,7 +113,8 @@ public enum HTTPRequestParser {
     public static let bodyCap = 64 << 20
 
     /// Returns the request and the number of bytes consumed, or `.incomplete` when more bytes are needed.
-    public static func parse(_ buffer: Data) throws -> (HTTPRequest, Int) {
+    /// Set `maxBody` to `Int64.max` (or a larger cap) for streaming upload endpoints that write straight to disk.
+    public static func parse(_ buffer: Data, maxBody: Int64 = Int64(bodyCap)) throws -> (HTTPRequest, Int) {
         guard let end = buffer.range(of: Data("\r\n\r\n".utf8)) else {
             if buffer.count > headerCap {
                 throw HTTPParseError.headersTooLarge
@@ -136,11 +143,11 @@ public enum HTTPRequestParser {
             throw HTTPParseError.malformed("request body not accepted")
         }
         if let raw = headers["content-length"] {
-            guard let length = Int(raw), length >= 0 else { throw HTTPParseError.malformed("content-length") }
+            guard let length = Int64(raw), length >= 0 else { throw HTTPParseError.malformed("content-length") }
             if length > 0, requestLine[0] != "POST" {
                 throw HTTPParseError.malformed("request body not accepted")
             }
-            if length > bodyCap {
+            if length > maxBody {
                 throw HTTPParseError.bodyTooLarge
             }
         }
@@ -160,17 +167,19 @@ public enum ByteRange {
 
     public static func parse(_ header: String?, size: Int64) -> Parsed {
         guard let header, header.hasPrefix("bytes=") else { return .ignore }
-        let spec = header.dropFirst(6)
+        let spec = header.dropFirst(6).trimmingCharacters(in: .whitespaces)
         if spec.contains(",") {
             return .ignore
         } // multiple ranges: serve the whole file
         let parts = spec.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
         guard parts.count == 2 else { return .unsatisfiable }
-        let first = Int64(parts[0]), last = Int64(parts[1])
+        let lhs = parts[0], rhs = parts[1]
+        guard lhs.allSatisfy(\.isASCII) && lhs.allSatisfy(\.isNumber),
+              rhs.allSatisfy(\.isASCII) && rhs.allSatisfy(\.isNumber) else { return .unsatisfiable }
         guard size > 0 else { return .unsatisfiable }
-        switch (first, last) {
-        case let (a?, b?): return a <= b && a < size ? .satisfiable(a ... min(b, size - 1)) : .unsatisfiable
-        case let (a?, nil): return a < size ? .satisfiable(a ... size - 1) : .unsatisfiable
+        switch (lhs.isEmpty ? nil : Int64(lhs), rhs.isEmpty ? nil : Int64(rhs)) {
+        case let (a?, b?): return a >= 0 && a <= b && a < size ? .satisfiable(a ... min(b, size - 1)) : .unsatisfiable
+        case let (a?, nil): return a >= 0 && a < size ? .satisfiable(a ... size - 1) : .unsatisfiable
         case let (nil, n?): return n > 0 ? .satisfiable(max(0, size - n) ... size - 1) : .unsatisfiable
         default: return .unsatisfiable
         }

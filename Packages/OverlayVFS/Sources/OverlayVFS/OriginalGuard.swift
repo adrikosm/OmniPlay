@@ -1,3 +1,4 @@
+import Darwin
 import Diagnostics
 import Foundation
 import GameCore
@@ -32,8 +33,12 @@ public enum OriginalGuard {
         do {
             try LazyDirectoryWalker.walk(root: originalRoot, skipHidden: false) { entry in
                 try Task.checkCancellation()
+                if entry.isSymbolicLink {
+                    return .continue
+                }
+                let path = entry.url.path(percentEncoded: false)
                 if entry.isDirectory {
-                    try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: entry.url.path(percentEncoded: false))
+                    try setMode(0o555, at: path)
                     return .continue
                 }
                 let hash = mode == .immediate ? try StreamingHasher.sha256(of: entry.url).hex : "-"
@@ -42,13 +47,15 @@ public enum OriginalGuard {
                     try out.write(contentsOf: pending)
                     pending.removeAll(keepingCapacity: true)
                 }
-                try fm.setAttributes([.posixPermissions: 0o444], ofItemAtPath: entry.url.path(percentEncoded: false))
+                try setMode(0o444, at: path)
                 files += 1
                 bytes += entry.fileSize
                 return .continue
             }
-            try out.write(contentsOf: pending)
-            try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: originalRoot.path(percentEncoded: false))
+            if !pending.isEmpty {
+                try out.write(contentsOf: pending)
+            }
+            try setMode(0o555, at: originalRoot.path(percentEncoded: false))
             try out.close()
             if fm.fileExists(atPath: manifest.path(percentEncoded: false)) {
                 _ = try fm.replaceItemAt(manifest, withItemAt: temp)
@@ -76,16 +83,27 @@ public enum OriginalGuard {
         let temp = manifest.appendingPathExtension("rehash-\(UUID().uuidString)")
         _ = FileManager.default.createFile(atPath: temp.path(percentEncoded: false), contents: nil)
         let out = try FileHandle(forWritingTo: temp)
+        var pending = Data()
+        pending.reserveCapacity(64 << 10)
         do {
             for try await line in manifest.lines {
                 try Task.checkCancellation()
                 let parts = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
                 guard parts.count == 3 else { continue }
+                let relPath = String(parts[2])
+                guard PathPolicy.validateLogical(relPath) != nil else { continue }
                 var hash = String(parts[1])
                 if hash == "-" {
-                    hash = try StreamingHasher.sha256(of: originalRoot.appending(path: String(parts[2]))).hex
+                    hash = try StreamingHasher.sha256(of: originalRoot.appending(path: relPath)).hex
                 }
-                try out.write(contentsOf: Data("\(parts[0])\t\(hash)\t\(parts[2])\n".utf8))
+                pending.append(contentsOf: "\(parts[0])\t\(hash)\t\(relPath)\n".utf8)
+                if pending.count >= 64 << 10 {
+                    try out.write(contentsOf: pending)
+                    pending.removeAll(keepingCapacity: true)
+                }
+            }
+            if !pending.isEmpty {
+                try out.write(contentsOf: pending)
             }
             try out.close()
             guard before != nil, identity(of: manifest) == before else {
@@ -102,14 +120,19 @@ public enum OriginalGuard {
 
     /// Restores write permission (needed before deleting a game).
     public static func unseal(originalRoot: URL) throws {
-        let fm = FileManager.default
-        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: originalRoot.path(percentEncoded: false))
+        try setMode(0o755, at: originalRoot.path(percentEncoded: false))
         try LazyDirectoryWalker.walk(root: originalRoot, skipHidden: false) { entry in
-            try fm.setAttributes(
-                [.posixPermissions: entry.isDirectory ? 0o755 : 0o644],
-                ofItemAtPath: entry.url.path(percentEncoded: false)
-            )
+            if entry.isSymbolicLink {
+                return .continue
+            }
+            try setMode(entry.isDirectory ? 0o755 : 0o644, at: entry.url.path(percentEncoded: false))
             return .continue
+        }
+    }
+
+    private static func setMode(_ mode: mode_t, at path: String) throws {
+        guard Darwin.chmod(path, mode) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EACCES)
         }
     }
 

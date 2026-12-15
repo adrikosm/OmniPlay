@@ -1,0 +1,33 @@
+diff --git a/drivers/apple_embedded/godot_view_renderer.mm b/drivers/apple_embedded/godot_view_renderer.mm
+index cd3fa21..02f33d3 100644
+--- a/drivers/apple_embedded/godot_view_renderer.mm
++++ b/drivers/apple_embedded/godot_view_renderer.mm
+@@ -44,6 +44,8 @@
+ #import <QuartzCore/QuartzCore.h>
+ #import <UIKit/UIKit.h>
+ 
++extern "C" int op_godot_status(void);
++
+ @interface GDTViewRenderer ()
+ 
+ @property(assign, nonatomic) BOOL hasFinishedProjectDataSetup;
+@@ -57,6 +59,10 @@ @interface GDTViewRenderer ()
+ @implementation GDTViewRenderer
+ 
+ - (BOOL)setupView:(UIView *)view {
++	if (op_godot_status() >= 4) {
++		return YES; // stopped by the host from the run loop this frame turned: no frame may follow
++	}
++
+ 	if (self.hasFinishedSetup) {
+ 		return NO;
+ 	}
+@@ -77,6 +83,8 @@ - (BOOL)setupView:(UIView *)view {
+ 	}
+ 
+ 	self.hasFinishedSetup = YES;
++	// The app became active before there was a game to tell; without this its first focus-out, where games save, is lost.
++	OS_AppleEmbedded::get_singleton()->on_focus_in();
+ 
+ 	return NO;
+ }

@@ -15,6 +15,19 @@ public enum SaveFormat: String, Sendable, Codable, Hashable {
         case .unknown: nil
         }
     }
+
+    public var displayName: String {
+        switch self {
+        case .mvLZString: "RPG Maker MV save"
+        case .mzZlib: "RPG Maker MZ save"
+        case .rgssMarshal: "RPG Maker XP/VX/Ace save"
+        case .renpySave: "Ren'Py save"
+        case .renpyPersistent: "Ren'Py persistent data"
+        case .easyrpgLSD: "RPG Maker 2000/2003 save"
+        case .webStorageText: "Web storage data"
+        case .unknown: "Unrecognized save"
+        }
+    }
 }
 
 public enum TitleMatch: Sendable, Hashable { case same, foreign(String), unknown }
@@ -57,7 +70,7 @@ public enum SaveValidator {
         let matches = format.family == family || (format == .webStorageText && family == .webIndexedDB)
         if format ==
             .unknown {
-            warnings.append("unrecognised save: starts with \(head.prefix(4).map { String(format: "%02X", $0) }.joined(separator: " "))")
+            warnings.append("unrecognized save: starts with \(head.prefix(4).map { String(format: "%02X", $0) }.joined(separator: " "))")
         }
         let title: TitleMatch = switch (manifestTitleHash, expectedTitleHash) {
         case let (m?, e?): m == e ? .same : .foreign(m)

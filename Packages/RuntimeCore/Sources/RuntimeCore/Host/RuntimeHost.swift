@@ -55,6 +55,10 @@ public protocol RuntimeHost: AnyObject, Sendable {
         private var pausePosition = CGPoint(x: 0.96, y: 0.1)
         private var pauseCenterX: NSLayoutConstraint?
         private var pauseCenterY: NSLayoutConstraint?
+        private var keyboardHideBottom: NSLayoutConstraint?
+        private static var deferredClasses: Set<ObjectIdentifier> = []
+        /// Optional hook so WebRuntime can blur `document.activeElement` when the user dismisses the keyboard.
+        public var onDismissKeyboard: (@MainActor () -> Void)?
 
         public init(sessionID: SessionID, orientation: OrientationPreference) {
             self.sessionID = sessionID
@@ -85,23 +89,38 @@ public protocol RuntimeHost: AnyObject, Sendable {
             frozenFrameView.pinEdges(to: view)
             overlayView.pinEdges(to: view)
             overlayView.addSubview(pauseButton)
+            overlayView.addSubview(keyboardHideButton)
             // Anchored inside the overlay, not the host view: the overlay moves to an engine-owned window and a
             // constraint across two windows has no common ancestor to resolve against.
             let guide = overlayView.safeAreaLayoutGuide
             let x = pauseButton.centerXAnchor.constraint(equalTo: guide.leadingAnchor)
             let y = pauseButton.centerYAnchor.constraint(equalTo: guide.topAnchor)
+            let kbBottom = keyboardHideButton.bottomAnchor.constraint(equalTo: overlayView.bottomAnchor, constant: -16)
             pauseCenterX = x
             pauseCenterY = y
+            keyboardHideBottom = kbBottom
             NSLayoutConstraint.activate([
                 x,
                 y,
                 pauseButton.widthAnchor.constraint(equalToConstant: 44),
                 pauseButton.heightAnchor.constraint(equalToConstant: 44),
+                keyboardHideButton.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -12),
+                keyboardHideButton.heightAnchor.constraint(equalToConstant: 44),
+                kbBottom,
             ])
             pauseButton.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(drag(_:))))
+            let swipeDown = UISwipeGestureRecognizer(target: self, action: #selector(dismissKeyboard))
+            swipeDown.direction = .down
+            keyboardHideButton.addGestureRecognizer(swipeDown)
             overlayView.onLayout = { [weak self] in self?.positionPauseButton() }
             NotificationCenter.default.addObserver(
                 self, selector: #selector(sceneDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil
+            )
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(keyboardFrameChanged(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil
+            )
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(keyboardWillHide(_:)), name: UIResponder.keyboardWillHideNotification, object: nil
             )
         }
 
@@ -185,11 +204,12 @@ public protocol RuntimeHost: AnyObject, Sendable {
         override public func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
             UIApplication.shared.isIdleTimerDisabled = true
+            lockScene(to: supportedInterfaceOrientations)
         }
 
         override public func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
-            lockScene(to: supportedInterfaceOrientations)
+            setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
         }
 
         override public func viewWillDisappear(_ animated: Bool) {
@@ -214,9 +234,7 @@ public protocol RuntimeHost: AnyObject, Sendable {
             }
             // The engine's window is key and its controller is asked too (Godot 3 turned with the phone otherwise).
             engineWindow?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
-            if mask != .all {
-                view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
-            }
+            view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
         }
 
         public func lockOrientation(_ preference: OrientationPreference) {
@@ -234,7 +252,9 @@ public protocol RuntimeHost: AnyObject, Sendable {
 
         override public var prefersInterfaceOrientationLocked: Bool { orientationPreference != .any }
         override public var prefersStatusBarHidden: Bool { true }
-        override public var prefersHomeIndicatorAutoHidden: Bool { true }
+        // Commit to two-swipe edge deferral (rather than auto-hide tug-of-war) so taps near the bottom Home/Siri bar
+        // stay in the game.
+        override public var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }
 
         public func runtimeDidEmit(_ event: RuntimeEvent) { onEvent?(event) }
 
@@ -244,25 +264,50 @@ public protocol RuntimeHost: AnyObject, Sendable {
         /// which keeps the pause button and the touch controls on top of the picture instead of behind it.
         public func adoptEngineWindow(_ window: UIWindow) {
             engineWindow = window
+            window.backgroundColor = .black
+            Self.enableEdgeDeferral(on: window.rootViewController)
             fit(window)
             pin(overlayView, into: window)
+            OPLog.log(
+                .ui,
+                .info,
+                "adopted engine window bounds=\(window.bounds.width)x\(window.bounds.height) "
+                    + "safeInsets=(t:\(window.safeAreaInsets.top),b:\(window.safeAreaInsets.bottom),l:\(window.safeAreaInsets.left),r:\(window.safeAreaInsets.right))",
+                session: sessionID
+            )
+        }
+
+        /// Engine windows become key, so UIKit queries their rootViewController for edge deferral instead of ours.
+        private static func enableEdgeDeferral(on controller: UIViewController?) {
+            guard let controller else { return }
+            let cls: AnyClass = type(of: controller)
+            if deferredClasses.insert(ObjectIdentifier(cls)).inserted {
+                let deferAll: @convention(block) (AnyObject) -> UInt = { _ in UIRectEdge.all.rawValue }
+                let selector = #selector(getter: UIViewController.preferredScreenEdgesDeferringSystemGestures)
+                class_replaceMethod(cls, selector, imp_implementationWithBlock(deferAll), "Q@:")
+            }
+            controller.setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
         }
 
         /// SDL tells its game the window's size whenever its view controller lays out, and a game re-creates its
-        /// display at that size. A window put back into a scene keeps its old frame, and one hidden behind the
-        /// frozen frame is laid out in portrait when the keyboard comes up for the tools; either way the game
-        /// then drew in a corner. Sizing the window and SDL's root view from the scene reports the real size.
-        private func fit(_ window: UIWindow) {
+        /// display at that size. Insetting by `safeAreaInsets` keeps Ren'Py/RGSS/EasyRPG/Godot menus and buttons clear
+        /// of the Dynamic Island, Home Indicator, and Type-to-Siri bottom bar.
+        public func fit(_ window: UIWindow) {
             if let scene = window.windowScene {
                 window.frame = scene.coordinateSpace.bounds
             }
-            window.rootViewController?.view.frame = window.bounds
+            window.backgroundColor = .black
+            let safeFrame = window.bounds.inset(by: window.safeAreaInsets)
+            window.rootViewController?.view.frame = safeFrame.width > 0 && safeFrame.height > 0 ? safeFrame : window.bounds
             window.rootViewController?.view.layoutIfNeeded()
         }
 
         /// Gives the overlay back to the host's own view and hides the engine's window; called when the session
         /// ends. A hung engine's window must not stay over the library.
         public func releaseEngineWindow() {
+            engineWindow?.endEditing(true)
+            view.window?.endEditing(true)
+            keyboardHideButton.isHidden = true
             engineWindow?.isHidden = true
             engineWindow = nil
             pin(overlayView, into: view)
@@ -271,11 +316,44 @@ public protocol RuntimeHost: AnyObject, Sendable {
 
         /// Hides the engine's window behind `image` (black when nil) so the host's sheets are reachable.
         public func showFrozenFrame(_ image: CGImage?) {
+            engineWindow?.endEditing(true)
+            view.window?.endEditing(true)
+            keyboardHideButton.isHidden = true
             frozenFrameView.image = image.map { UIImage(cgImage: $0) }
             frozenFrameView.isHidden = false
             pin(overlayView, into: view)
             engineWindow?.isHidden = true
             view.window?.makeKey()
+        }
+
+        @objc private func dismissKeyboard() {
+            engineWindow?.endEditing(true)
+            view.window?.endEditing(true)
+            onDismissKeyboard?()
+            keyboardHideButton.isHidden = true
+        }
+
+        @objc private func keyboardFrameChanged(_ note: Notification) {
+            guard frozenFrameView.isHidden,
+                  let endFrame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue,
+                  let hostWindow = overlayView.window else {
+                keyboardHideButton.isHidden = true
+                return
+            }
+            let local = overlayView.convert(endFrame, from: nil)
+            let overlap = max(0, overlayView.bounds.maxY - local.minY)
+            if overlap > 40, hostWindow.isKeyWindow || engineWindow?.isKeyWindow == true {
+                keyboardHideBottom?.constant = -(overlap + 8)
+                keyboardHideButton.isHidden = false
+                overlayView.bringSubviewToFront(keyboardHideButton)
+                OPLog.log(.ui, .debug, "keyboard shown overlap=\(Int(overlap))pt", session: sessionID)
+            } else {
+                keyboardHideButton.isHidden = true
+            }
+        }
+
+        @objc private func keyboardWillHide(_: Notification) {
+            keyboardHideButton.isHidden = true
         }
 
         public func hideFrozenFrame() {
@@ -362,6 +440,30 @@ public protocol RuntimeHost: AnyObject, Sendable {
             b.layer.shadowOffset = CGSize(width: 0, height: 10)
             b.accessibilityLabel = "Pause"
             b.accessibilityHint = "Opens the game menu. Drag to move."
+            return b
+        }()
+
+        /// Floating glass pill anchored above the iOS keyboard so any engine's keyboard can always be dismissed.
+        private lazy var keyboardHideButton: UIButton = {
+            var config = UIButton.Configuration.plain()
+            config.image = UIImage(
+                systemName: "keyboard.chevron.compact.down",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+            )
+            config.title = "Hide keyboard"
+            config.imagePadding = 6
+            config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14)
+            config.baseForegroundColor = UIColor(red: 0.973, green: 0.980, blue: 0.988, alpha: 1)
+            config.background.visualEffect = UIBlurEffect(style: .systemUltraThinMaterialDark)
+            config.background.backgroundColor = UIColor(red: 18 / 255, green: 23 / 255, blue: 38 / 255, alpha: 0.72)
+            config.background.strokeColor = UIColor(red: 200 / 255, green: 220 / 255, blue: 1, alpha: 0.24)
+            config.background.strokeWidth = 0.5
+            config.cornerStyle = .capsule
+            let b = UIButton(configuration: config, primaryAction: UIAction { [weak self] _ in self?.dismissKeyboard() })
+            b.translatesAutoresizingMaskIntoConstraints = false
+            b.isHidden = true
+            b.accessibilityLabel = "Hide keyboard"
+            b.accessibilityHint = "Closes the on-screen keyboard. You can also swipe down on this button."
             return b
         }()
     }

@@ -54,19 +54,27 @@ static int callback(UINT message, LPARAM user, LPARAM p1, LPARAM p2) {
     }
 }
 
-OPRar *op_rar_open(const char *path, const char *password, int *error) {
+static OPRar *open_with_mode(const char *path, const char *password, unsigned mode, int *error) {
     auto r = std::make_unique<OPRar>();
     r->password = password ? password : "";
     std::wstring wide;
     UtfToWide(path, wide);
     RAROpenArchiveDataEx data{};
     data.ArcNameW = const_cast<wchar_t *>(wide.c_str());
-    data.OpenMode = RAR_OM_EXTRACT;
+    data.OpenMode = mode;
     data.Callback = callback;
     data.UserData = reinterpret_cast<LPARAM>(r.get());
     r->archive = RAROpenArchiveEx(&data);
     *error = data.OpenResult;
     return r->archive ? r.release() : nullptr;
+}
+
+OPRar *op_rar_open(const char *path, const char *password, int *error) {
+    return open_with_mode(path, password, RAR_OM_EXTRACT, error);
+}
+
+OPRar *op_rar_open_list(const char *path, const char *password, int *error) {
+    return open_with_mode(path, password, RAR_OM_LIST, error);
 }
 
 int op_rar_next(OPRar *r, OPRarEntry *entry) {

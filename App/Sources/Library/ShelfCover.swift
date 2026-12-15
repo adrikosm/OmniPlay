@@ -9,12 +9,11 @@ struct ShelfCover: View {
     var restartNeeded = false
     let zoom: Namespace.ID
     var marker: Namespace.ID?
-    var width: CGFloat = 130
+    var width: CGFloat? = 130
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.s2) {
-            CoverImage(path: game.artworkPath, engine: game.engine, maxPixels: 400, title: game.title)
-                .frame(width: width, height: width / Theme.coverAspect)
+            coverView
                 .coverEdge()
                 .matchedTransitionSource(id: game.id, in: zoom) { $0.clipShape(.rect(cornerRadius: Theme.coverRadius, style: .continuous)) }
                 .overlay(alignment: .bottom) {
@@ -36,10 +35,22 @@ struct ShelfCover: View {
             .padding(.top, 2)
         }
         .frame(width: width, alignment: .leading)
+        .frame(maxWidth: width == nil ? .infinity : nil, alignment: .leading)
         .contentShape(.rect)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(game.title), \(status)\(game.favorite ? ", Favourite" : "")")
+        .accessibilityLabel("\(game.title), \(status)\(game.favorite ? ", Favorite" : "")")
         .accessibilityAddTraits(featured ? .isSelected : [])
+    }
+
+    @ViewBuilder private var coverView: some View {
+        if let width {
+            CoverImage(path: game.artworkPath, engine: game.engine, maxPixels: 400, title: game.title)
+                .frame(width: width, height: width / Theme.coverAspect)
+        } else {
+            CoverImage(path: game.artworkPath, engine: game.engine, maxPixels: 400, title: game.title)
+                .frame(maxWidth: .infinity)
+                .aspectRatio(Theme.coverAspect, contentMode: .fit)
+        }
     }
 
     /// The engine, or the one state worth reading instead.
@@ -133,6 +144,7 @@ struct SearchResults: View {
             .padding(Theme.s4)
             .padding(.bottom, 80)
         }
+        .scrollDismissesKeyboard(.interactively)
         .canvas()
         .onChange(of: query, initial: true) { _, text in viewModel.query = text }
     }

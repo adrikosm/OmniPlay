@@ -72,5 +72,9 @@
   }
   if (!install()) {
     var timer = setInterval(function () { if (install()) clearInterval(timer); }, 20);
+    window.addEventListener('load', function () {
+      if (install()) { clearInterval(timer); return; }
+      setTimeout(function () { clearInterval(timer); }, 3000);
+    });
   }
 })();

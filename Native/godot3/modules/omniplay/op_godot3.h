@@ -11,7 +11,8 @@
 extern "C" {
 #endif
 
-enum { OP_GODOT3_COMMAND_RUN = 0, OP_GODOT3_COMMAND_PAUSE = 1, OP_GODOT3_COMMAND_STOP = 2 };
+enum { OP_GODOT3_COMMAND_RUN = 0, OP_GODOT3_COMMAND_PAUSE = 1, OP_GODOT3_COMMAND_STOP = 2, OP_GODOT3_COMMAND_CLOSE = 3,
+       OP_GODOT3_COMMAND_TERMINATE = 4, OP_GODOT3_COMMAND_ABANDON = 5 };
 enum { OP_GODOT3_STATUS_IDLE = 0, OP_GODOT3_STATUS_SET_UP = 1, OP_GODOT3_STATUS_RUNNING = 2, OP_GODOT3_STATUS_PAUSED = 3,
        OP_GODOT3_STATUS_STOPPED = 4, OP_GODOT3_STATUS_FAILED = 5 };
 
@@ -23,6 +24,10 @@ int op_godot3_setup(int argc, char **argv, const char *user_dir, const char *cac
 // A scene-less UIWindow whose root is Godot's view controller; the host places it in its scene.
 void *op_godot3_window(void);
 
+// Godot cannot be set up again in this process, so a game ends like this: CLOSE sends what a click on its window's close
+// button sends and keeps drawing, so that it can save; the status becomes STOPPED when the game quits. STOP ends it
+// there and then (APPLICATION_PAUSED, and the scene leaves the tree). TERMINATE is both in one call, at most two
+// seconds and without drawing, for when the app itself is ending. ABANDON stops an engine that crashed.
 void op_godot3_request(int command);
 int op_godot3_status(void);
 unsigned long op_godot3_frames(void);

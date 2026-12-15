@@ -62,9 +62,15 @@
 
         override public init() { super.init() }
 
-        /// The page the web view opens: the game's own entry, or the KrKr2 Web engine's for a KiriKiri game.
+        /// The page the web view opens: the game's own entry, or the bundled engine host page for KiriKiri/Flash.
         var entryPage: String {
-            profile.kirikiri ? KiriKiriWeb.entry(startup: configuration?.entryPoint) : configuration?.entryPoint ?? "index.html"
+            if profile.kirikiri {
+                return KiriKiriWeb.entry(startup: configuration?.entryPoint)
+            }
+            if profile.flash {
+                return RuffleWeb.entry(swf: configuration?.entryPoint)
+            }
+            return configuration?.entryPoint ?? "index.html"
         }
 
         /// Builds the resolver over the game's layers and starts the loopback server on the game's remembered port.
@@ -98,6 +104,10 @@
                 guard let engine = KiriKiriWeb.engineRoot() else { throw Failure.navigation("this build has no KrKr2 Web engine") }
                 try index.rebuild(layer: KiriKiriWeb.layerName, root: engine)
                 layers.append(KiriKiriWeb.layer(root: engine))
+            } else if profile.flash {
+                guard let engine = RuffleWeb.engineRoot() else { throw Failure.navigation("this build has no Ruffle Flash engine") }
+                try index.rebuild(layer: RuffleWeb.layerName, root: engine)
+                layers.append(RuffleWeb.layer(root: engine))
             }
             let resolver = OverlayResolver(layers: layers, index: index, aliases: plan.aliases)
             if !plan.aliases.isEmpty {
@@ -109,13 +119,13 @@
             router.postRoutes[OggVorbisDecoder.postPath] = { request in await vorbis.respond(to: request) }
             router.transforms["pcm"] = { file in await vorbis.transform(file) }
             router.siblingExtensions = WebProfile.mediaSiblings
-            if profile.kirikiri, let game = configuration.layers.first(where: { $0.tier == .original })?.root {
+            if profile.kirikiri {
                 for (path, route) in KiriKiriWeb.routes(
-                    gameRoot: game,
+                    resolver: resolver,
                     saves: configuration.saveDirectory,
                     session: configuration.sessionID,
-                    onUnreadableSaves: { message in Task { @MainActor [weak self] in self?.onFailure?(message) } },
-                    onSaveFailure: { message in Task { @MainActor [weak self] in self?.onSaveFailure?(message) } }
+                    onUnreadableSaves: { [weak self] message in Task { @MainActor in self?.onFailure?(message) } },
+                    onSaveFailure: { [weak self] message in Task { @MainActor in self?.onSaveFailure?(message) } }
                 ) {
                     router.postRoutes[path] = route
                 }
@@ -165,8 +175,6 @@
             host.runtimeDidEmit(.profileHint(key: "loopbackPort", value: String(port)))
             let config = WKWebViewConfiguration()
             let dataStore = WKWebsiteDataStore(forIdentifier: configuration.game.rawValue)
-            // Drop any HTTP cache entries accumulated by earlier builds without touching saved web storage.
-            await dataStore.removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast)
             config.websiteDataStore = dataStore
             config.allowsInlineMediaPlayback = true
             config.mediaTypesRequiringUserActionForPlayback = []
@@ -174,12 +182,14 @@
             config.defaultWebpagePreferences.allowsContentJavaScript = true
             let world = WKContentWorld.world(name: "OmniPlay")
             let bridge = MessageBridge(session: configuration.sessionID, saves: saves) { [weak self] event in self?.handle(event) }
-            bridge.prepareNavigation = { [weak self] webView, url in
+            bridge.allowExternalNetwork = profile.allowExternalNetwork
+            bridge.loopbackPort = Int(port)
+            bridge.prepareNavigation = { [weak self] webView, url, isLinkActivated in
                 guard let self, !stopping else { throw CancellationError() }
-                // Only this game's loopback page gets the scripts, the seeded saves and the save bridge; a link
-                // out of the game opens in the browser instead.
+                // Only this game's loopback page gets the scripts, seeded saves and save bridge. External links
+                // only open in Safari when explicitly tapped by the player, never via script redirects.
                 guard url?.host == "127.0.0.1", url?.port == Int(port) else {
-                    if let url, ["http", "https"].contains(url.scheme?.lowercased()) {
+                    if isLinkActivated, let url, ["http", "https"].contains(url.scheme?.lowercased()) {
                         UIApplication.shared.open(url, options: [:], completionHandler: nil)
                     }
                     throw CancellationError()
@@ -207,6 +217,11 @@
             webView.uiDelegate = bridge
             webView.customUserAgent = Self.userAgent(profile.userAgent)
             self.webView = webView
+            if let hostVC = host as? RuntimeHostViewController {
+                hostVC.onDismissKeyboard = { [weak webView] in
+                    webView?.evaluateJavaScript("document.activeElement && document.activeElement.blur && document.activeElement.blur()", in: nil, in: .page) { _ in }
+                }
+            }
             showPage(true)
             let entry = entryPage
             guard let url = URL(string: "http://127.0.0.1:\(port)/\(entry)") else { throw Failure.navigation("bad entry \(entry)") }
@@ -237,12 +252,11 @@
             guard shown else { return webView.removeFromSuperview() }
             guard webView.superview == nil else { return }
             container.addSubview(webView)
-            // Inside the safe area at the top and sides, so no page draws under the Dynamic Island in either
-            // orientation; the bottom stays full height, since the home indicator only overlays a thin bar.
+            // Inside the safe area on every edge, including the bottom Home Indicator / Type-to-Siri bar.
             let guide = container.safeAreaLayoutGuide
             NSLayoutConstraint.activate([
                 webView.topAnchor.constraint(equalTo: guide.topAnchor),
-                webView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+                webView.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
                 webView.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
                 webView.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
             ])
@@ -258,7 +272,6 @@
             updatePauseState()
         }
 
-        // ponytail: a page reload (watchdog) drops back to 1x in the page while this still reports the old speed.
         public private(set) var fastForward = 1
 
         public func setFastForward(_ multiplier: Int) {
@@ -296,10 +309,16 @@
 
         func flushInput() {
             inputFlushScheduled = false
-            guard !pendingInput.isEmpty, webView != nil else { pendingInput.removeAll(); return }
-            let batch = WebInputEncoder.json(pendingInput)
+            guard !pendingInput.isEmpty, let webView else { pendingInput.removeAll(); return }
+            // The touchpad's points are the host's; the page starts at the safe area.
+            let batch = WebInputEncoder.objects(pendingInput, origin: profile.flash ? webView.frame.origin : .zero)
             pendingInput.removeAll(keepingCapacity: true)
-            dispatch("omniplay:input", detail: batch)
+            webView.callAsyncJavaScript(
+                "window.__omniplayInput && window.__omniplayInput(batch)",
+                arguments: ["batch": batch],
+                in: nil,
+                in: .page
+            ) { _ in }
         }
 
         func autosave() async {

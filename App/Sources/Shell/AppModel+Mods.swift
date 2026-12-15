@@ -265,7 +265,10 @@ extension AppModel {
             let prefix = FileManager.default.fileExists(atPath: gameRoot.appending(path: "www").path(percentEncoded: false)) ? "www/" : ""
             guard let index = try? PathIndex.open(at: indexURL) else { return }
             for mod in enabled {
-                try? index.rebuild(layer: "overrides/mods/\(mod.id)", root: root.appending(path: mod.id, directoryHint: .isDirectory))
+                let layerName = "overrides/mods/\(mod.id)"
+                if (try? index.count(layer: layerName)) ?? 0 == 0 {
+                    try? index.rebuild(layer: layerName, root: root.appending(path: mod.id, directoryHint: .isDirectory))
+                }
             }
             guard composeFor else { return }
             let composed = generated.appending(path: prefix + "js/plugins.js")
@@ -279,21 +282,30 @@ extension AppModel {
                     }
                 }
             }
-            let ours = (try? String(contentsOf: composed, encoding: .utf8))?.hasPrefix("// Composed by OmniPlay") ?? false
+            let existing = try? String(contentsOf: composed, encoding: .utf8)
+            let ours = existing?.hasPrefix("// Composed by OmniPlay") ?? false
             if plugins.isEmpty {
                 guard ours else { return }
                 try? FileManager.default.removeItem(at: composed)
+                try? index.rebuild(layer: "generated", root: generated)
             } else {
                 guard let original = try? String(contentsOf: gameRoot.appending(path: prefix + "js/plugins.js"), encoding: .utf8),
                       let text = PluginsJSMerger.compose(original: original, plugins: plugins) else {
                     OPLog.log(.importer, .error, "plugins.js could not be composed; mod plugins will not load")
                     return
                 }
-                try? FileManager.default.createDirectory(at: composed.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try? text.write(to: composed, atomically: true, encoding: .utf8)
-                OPLog.log(.importer, .info, "plugins.js composed with \(plugins.map(\.name))")
+                if existing != text {
+                    try? FileManager.default.createDirectory(at: composed.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try? text.write(to: composed, atomically: true, encoding: .utf8)
+                    try? index.upsert(
+                        layer: "generated",
+                        relativePath: prefix + "js/plugins.js",
+                        isDirectory: false,
+                        size: Int64(text.utf8.count)
+                    )
+                    OPLog.log(.importer, .info, "plugins.js composed with \(plugins.map(\.name))")
+                }
             }
-            try? index.rebuild(layer: "generated", root: generated)
         }.value
     }
 }

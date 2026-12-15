@@ -56,7 +56,7 @@ struct EngineAssetsView: View {
                     }
                     Text("""
                     Older RPG Maker games use shared art and music from the RTP. OmniPlay can't include it, so import the \
-                    RTP folder from your own copy of RPG Maker, or a ZIP of it. 2000 and 2003 RTPs are recognised by their \
+                    RTP folder from your own copy of RPG Maker, or a ZIP of it. 2000 and 2003 RTPs are recognized by their \
                     files, including translated releases. MIDI music (2000, 2003, XP and VX) plays through the soundfont \
                     from the next game you start.
                     """)
@@ -68,8 +68,8 @@ struct EngineAssetsView: View {
             }
             .padding(.horizontal, Theme.s4)
             .padding(.vertical, Theme.s3)
+            .id(refresh)
         }
-        .id(refresh)
         .disabled(busy != nil)
         .overlay {
             if let busy {

@@ -22,12 +22,13 @@ settings:
     # Empty means core capabilities only; opt into memory entitlements in Signing.xcconfig.
     OMNIPLAY_ENTITLEMENTS_FILE: ""
     OMNIPLAY_BUNDLE_IDENTIFIER: com.omniplay.app
-    MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "0.3.0"
+    CURRENT_PROJECT_VERSION: "3"
   configs:
     Debug:
-      SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG OMNIPLAY_PERSONAL_QA
     Release:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: OMNIPLAY_PERSONAL_QA
       SWIFT_COMPILATION_MODE: wholemodule
 
 # Local packages. None may import SwiftUI; only InputKit and RuntimeCore may import UIKit
@@ -74,6 +75,11 @@ targets:
         type: folder
       # KiriKiri: the KrKr2 Web engine page and WebAssembly (Scripts/native/build-kirikiri.sh), served as a layer.
       - path: Native/prebuilt/kirikiri/KrKr2Web
+        buildPhase: resources
+        type: folder
+        optional: true
+      # Flash: Ruffle WebAssembly selfhosted build (Scripts/native/build-ruffle.sh), served as a layer.
+      - path: Native/prebuilt/ruffle/RuffleWeb
         buildPhase: resources
         type: folder
         optional: true
@@ -187,9 +193,6 @@ targets:
         LSSupportsOpeningDocumentsInPlace: true
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
-          # Web games are served from http://127.0.0.1, so a page's protocol-relative CDN script (jQuery from
-          # //ajax.googleapis.com) became plain http and ATS refused it. Web content only; OmniPlay's own code is unchanged.
-          NSAllowsArbitraryLoadsInWebContent: true
         CFBundleDocumentTypes:
           - CFBundleTypeName: Game distribution
             CFBundleTypeRole: Viewer
@@ -200,9 +203,8 @@ targets:
               - com.rarlab.rar-archive
               - com.microsoft.windows-executable
               - org.godotengine.pck
-              - com.adobe.shockwave-flash
+              - com.adobe.flash
               - app.omniplay.jgp
-              - org.love2d.love
               - public.folder
         UTImportedTypeDeclarations:
           - UTTypeIdentifier: org.7-zip.7-zip-archive
@@ -221,18 +223,16 @@ targets:
             UTTypeConformsTo: [public.data]
             UTTypeDescription: Godot package
             UTTypeTagSpecification: { public.filename-extension: [pck] }
-          - UTTypeIdentifier: com.adobe.shockwave-flash
+          - UTTypeIdentifier: com.adobe.flash
             UTTypeConformsTo: [public.data]
-            UTTypeDescription: Flash movie
-            UTTypeTagSpecification: { public.filename-extension: [swf] }
+            UTTypeDescription: Adobe Flash movie
+            UTTypeTagSpecification:
+              public.filename-extension: [swf]
+              public.mime-type: [application/x-shockwave-flash]
           - UTTypeIdentifier: app.omniplay.jgp
             UTTypeConformsTo: [public.data, public.archive]
             UTTypeDescription: JoiPlay game package
             UTTypeTagSpecification: { public.filename-extension: [jgp] }
-          - UTTypeIdentifier: org.love2d.love
-            UTTypeConformsTo: [public.data, public.archive]
-            UTTypeDescription: LÖVE game
-            UTTypeTagSpecification: { public.filename-extension: [love] }
     # The existing entitlements plist is opt-in through OMNIPLAY_ENTITLEMENTS_FILE.
     settings:
       base:

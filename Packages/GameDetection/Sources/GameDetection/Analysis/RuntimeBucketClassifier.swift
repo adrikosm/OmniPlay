@@ -32,7 +32,11 @@ public struct RuntimeBucketClassifier: Analyzer {
                     reason: newer ? "newer than 8.5.3; running on 8.5.3" : "Python 3.12 title; Ren'Py 8.5.3 matches"
                 )]
             default:
-                partial.runtimeCandidates = []
+                partial.runtimeCandidates = [
+                    .init(runtime: .renpy(engine: .v853), confidence: 0.7, reason: "Ren'Py 8.5.3 (default for game/-only import)"),
+                    .init(runtime: .renpy(engine: .v837), confidence: 0.55, reason: "Ren'Py 8.3.7 fallback"),
+                    .init(runtime: .renpy(engine: .v787), confidence: 0.4, reason: "Ren'Py 7.8.7 fallback for Python 2 titles"),
+                ]
             }
             if newer, let v {
                 partial.warnings.append(.unknownVersion(v.raw))

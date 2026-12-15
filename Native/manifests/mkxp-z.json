@@ -1,14 +1,14 @@
 {
   "arch": "arm64",
   "artefact": "Native/prebuilt/mkxp-z",
-  "built_at": "2026-10-06T06:28:08+00:00",
+  "built_at": "2026-12-12T15:53:51+00:00",
   "component": "mkxp-z",
   "flags": {
     "iphoneos_min": "27.0",
     "macosx_min": "15.0"
   },
   "outputs": {
-    "iphoneos-arm64/.mkxp-core-fingerprint": "3009bdfd793ad6aa0802c4c1e820449d16f451f31986fc36caefdea4e80b5ee5",
+    "iphoneos-arm64/.mkxp-core-fingerprint": "5bfd3965d01fa95f6141e16f1435b8eb0dbdb38fab85eb340d60c794eb50fc20",
     "iphoneos-arm64/deps/angle-include/CL/.clang-format": "f8405bf75d1ab2ed2e69b525a538b409b801812a7c71225da7bb46434f7dcc18",
     "iphoneos-arm64/deps/angle-include/CL/README.md": "4bb252e68432d973e9c27403ceeb87fa0dd8803626c34bd68c71edd9ed5c2748",
     "iphoneos-arm64/deps/angle-include/CL/cl.h": "065f453d561c93fde178f4821fa767d58505d179fc3c2d9725d072af1129644b",
@@ -811,11 +811,11 @@
     "iphoneos-arm64/deps/ruby-stdlib/3.1.0/uri/version.rb": "4781e817337da555169ed1302fa3519d95c3c79f758698479c784d8fc7d3f102",
     "iphoneos-arm64/deps/ruby-stdlib/3.1.0/uri/ws.rb": "f87b5b0649cbfe34f874b8a3b101b6c79b6e350d95c5f122aa54414d795f847f",
     "iphoneos-arm64/deps/ruby-stdlib/3.1.0/uri/wss.rb": "faf0a834191115e659726a0681f81555e3ffef13d025dd63434f81a764eee386",
-    "iphoneos-arm64/libmkxpz-core.a": "8d024f2ff16012c204caa937239767163d4ec493fa087f50f4d2083780561c76",
-    "iphoneos-arm64/mkxp18-merged.o": "c21533cb6961506ae32dc4c357000d258963232736498fad31eb37fafa5f5c38",
-    "iphoneos-arm64/mkxp19-merged.o": "5608895690f97e4fc9e95d4b2414d596ad314325201feaba955b8595391c7d54",
-    "iphoneos-arm64/mkxp31-merged.o": "58358ba4af36206ee9de6b8b1d916b643f8de528d04a4c4c77d0b1c56655d7d3",
-    "iphonesimulator-arm64/.mkxp-core-fingerprint": "3009bdfd793ad6aa0802c4c1e820449d16f451f31986fc36caefdea4e80b5ee5",
+    "iphoneos-arm64/libmkxpz-core.a": "aa33cd528d13295d5a2dd19ca5e94fa544045e7807e23c34da06f19aa1f1bb4b",
+    "iphoneos-arm64/mkxp18-merged.o": "57392b598c6ab6098bd5d571571a960074e640df1aa821b8f5cca0fe9b8580b2",
+    "iphoneos-arm64/mkxp19-merged.o": "75a100404999faf65aacbcfbf00438969e6b2b0454b34b34a0c534dbc4a78d23",
+    "iphoneos-arm64/mkxp31-merged.o": "56c5ef76b78e73e5dfe5847a23bb4378360f62f08817bfb7d15130724ddc1fa0",
+    "iphonesimulator-arm64/.mkxp-core-fingerprint": "5bfd3965d01fa95f6141e16f1435b8eb0dbdb38fab85eb340d60c794eb50fc20",
     "iphonesimulator-arm64/deps/angle-include/CL/.clang-format": "f8405bf75d1ab2ed2e69b525a538b409b801812a7c71225da7bb46434f7dcc18",
     "iphonesimulator-arm64/deps/angle-include/CL/README.md": "4bb252e68432d973e9c27403ceeb87fa0dd8803626c34bd68c71edd9ed5c2748",
     "iphonesimulator-arm64/deps/angle-include/CL/cl.h": "065f453d561c93fde178f4821fa767d58505d179fc3c2d9725d072af1129644b",
@@ -1618,18 +1618,18 @@
     "iphonesimulator-arm64/deps/ruby-stdlib/3.1.0/uri/version.rb": "4781e817337da555169ed1302fa3519d95c3c79f758698479c784d8fc7d3f102",
     "iphonesimulator-arm64/deps/ruby-stdlib/3.1.0/uri/ws.rb": "f87b5b0649cbfe34f874b8a3b101b6c79b6e350d95c5f122aa54414d795f847f",
     "iphonesimulator-arm64/deps/ruby-stdlib/3.1.0/uri/wss.rb": "faf0a834191115e659726a0681f81555e3ffef13d025dd63434f81a764eee386",
-    "iphonesimulator-arm64/libmkxpz-core.a": "acfededb2e4f3601db2268065eeb7968eb77329ce71c83895720c483c53fa613",
-    "iphonesimulator-arm64/mkxp18-merged.o": "d24da8976fe1574d78e47f07c86e130724a159f903a5b61435e936221278273b",
-    "iphonesimulator-arm64/mkxp19-merged.o": "a3f2534c6654cee171838ba1f932ad247607be4b90503c7f454110c5aef94e71",
-    "iphonesimulator-arm64/mkxp31-merged.o": "4f1587d534fef657553be30182783c0102c8c171b56d664cbb388f25e7313fa7"
+    "iphonesimulator-arm64/libmkxpz-core.a": "f265f51b67444d3cb5ea9e21050126720082a654f2e7227b61d2aa5fa98f57f6",
+    "iphonesimulator-arm64/mkxp18-merged.o": "817c2fb20a04189c62e003d066bbdca62dffa5a7a6438944807183f541ce5535",
+    "iphonesimulator-arm64/mkxp19-merged.o": "c1626ceeae89908f6b7fec42d309f06cf2cd837c5b1d02de8e6e321110dd03a0",
+    "iphonesimulator-arm64/mkxp31-merged.o": "937c7fa0433492ab141d36a528ce8364fdb9450d68eea98d61bbb2f92db89fd9"
   },
   "sdks": {
-    "iphoneos": "27.0",
-    "iphonesimulator": "27.0",
-    "macosx": "27.0"
+    "iphoneos": "27.2",
+    "iphonesimulator": "27.2",
+    "macosx": "27.2"
   },
   "sources": {
     "Native/mkxp-z": "12ae8b574d588850535f24763f12363744702d19"
   },
-  "toolchain": "Xcode 27.0 Build version 27A266a"
+  "toolchain": "Xcode 27.2 Build version 27B52"
 }

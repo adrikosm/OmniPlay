@@ -195,7 +195,7 @@ extension ToolsSection {
     var symbol: String {
         switch self {
         case .variables: "slider.horizontal.3"
-        case .cheats: "sparkle"
+        case .cheats: "bolt.fill"
         case .renpyTools: "terminal"
         case .mods: "puzzlepiece.extension"
         case .translations: "character.book.closed"
@@ -209,16 +209,11 @@ extension ToolsSection {
     }
 }
 
-/// "Live": a small green dot that breathes while the game runs, the one pulsing mark in the app.
+/// "Live": a steady green indicator while the game runs.
 struct LiveMarker: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     var body: some View {
         HStack(spacing: 6) {
             Circle().fill(Theme.success).frame(width: 7, height: 7)
-                .phaseAnimator(reduceMotion ? [1.0] : [1.0, 0.35]) { dot, phase in dot.opacity(phase) } animation: { _ in
-                    .easeInOut(duration: 1.1)
-                }
             Text("Live").font(.footnote.weight(.medium)).foregroundStyle(Theme.textSecondary)
         }
         .padding(.horizontal, Theme.s2)

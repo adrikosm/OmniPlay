@@ -197,7 +197,17 @@ struct ControlsEditorView: View {
             }
         }
         .accessibilityLabel(label ?? "D-pad")
+        .accessibilityValue("\(Int(anchor.size.rounded())) points")
+        .accessibilityHint("Swipe up or down to resize.")
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAdjustableAction { direction in
+            remember()
+            switch direction {
+            case .increment: edit(landscape) { $0.resize(target(id), to: anchor.size + 8) }
+            case .decrement: edit(landscape) { $0.resize(target(id), to: anchor.size - 8) }
+            @unknown default: break
+            }
+        }
     }
 
     /// Where the pad is drawn while the panel is open. Controls keep their true size and spacing; the side of the

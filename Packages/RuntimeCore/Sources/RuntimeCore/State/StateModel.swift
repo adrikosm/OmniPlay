@@ -84,6 +84,20 @@ public struct StatePage: Codable, Sendable, Hashable {
     public var first: StatePage { StatePage(size: size) }
 }
 
+/// Best nested match inside a container entry surfaced by recursive search (e.g. searching `"money"` surfaces
+/// `player.bank` at the top with `relativePath = ["money"]`, `preview = "money = 500"`, `matchCount = 1`).
+public struct StateMatchHint: Codable, Sendable, Hashable {
+    public var relativePath: [String]
+    public var preview: String
+    public var matchCount: Int
+
+    public init(relativePath: [String], preview: String, matchCount: Int = 1) {
+        self.relativePath = relativePath
+        self.preview = preview
+        self.matchCount = matchCount
+    }
+}
+
 public struct StateEntry: Codable, Sendable, Hashable {
     public var target: StateTarget
     public var name: String
@@ -92,15 +106,26 @@ public struct StateEntry: Codable, Sendable, Hashable {
     public var editable: Bool
     /// Written to disk by the game itself (persistent data), so a change outlives the session and gets a backup first.
     public var persistent: Bool
+    /// Populated by recursive search when a nested descendant matched the query.
+    public var matchHint: StateMatchHint?
 
-    public init(target: StateTarget, name: String, category: StateCategory, value: StateValue, editable: Bool, persistent: Bool) {
-        (self.target, self.name, self.category, self.value, self.editable, self.persistent) = (
+    public init(
+        target: StateTarget,
+        name: String,
+        category: StateCategory,
+        value: StateValue,
+        editable: Bool,
+        persistent: Bool,
+        matchHint: StateMatchHint? = nil
+    ) {
+        (self.target, self.name, self.category, self.value, self.editable, self.persistent, self.matchHint) = (
             target,
             name,
             category,
             value,
             editable,
-            persistent
+            persistent,
+            matchHint
         )
     }
 }
@@ -323,9 +348,17 @@ public struct ScriptResult: Sendable, Hashable {
     }
 }
 
-public enum StateBridgeError: Error, Equatable, Sendable {
+public enum StateBridgeError: Error, LocalizedError, Equatable, Sendable {
     /// The game has not reached a point where its state exists (title screen, loading).
     case notInGame
     case timedOut
     case engine(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .notInGame: "Start a new game or load a save first."
+        case .timedOut: "The game did not answer in time. Resume it for a moment, then try again."
+        case let .engine(detail): detail
+        }
+    }
 }

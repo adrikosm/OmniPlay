@@ -43,16 +43,35 @@ struct ImportPipeline: Sendable {
             }
         }
 
-        let kind = try ContainerSniffer.identify(source.url)
+        let resolvedURL = try Self.coordinateRead(of: source.url)
+        let activeSource: ImportSource = switch source {
+        case .file: .file(resolvedURL)
+        case .folder: .folder(resolvedURL)
+        }
+
+        let kind: ContainerKind
+        do {
+            kind = try ContainerSniffer.identify(activeSource.url)
+        } catch {
+            throw ImportFailure.unreadableSource(error.localizedDescription)
+        }
+        if kind == .unknown {
+            throw ImportFailure.unsupportedContainer(firstBytesHex: ContainerSniffer.firstBytesHex(activeSource.url))
+        }
         await txn.transition(to: .inspecting)
-        let fingerprint = try SourceFingerprint.compute(source.url)
+        let fingerprint: String
+        do {
+            fingerprint = try SourceFingerprint.compute(activeSource.url)
+        } catch {
+            throw ImportFailure.unreadableSource(error.localizedDescription)
+        }
         if case .ask = duplicates, let previous = try store.imports.find(sha256: fingerprint).compactMap(\.gameId).first,
            let existing = try store.games.fetch(id: previous) {
             guard let ask = options.ask else { throw ImportFailure.duplicate(existing: existing.id, title: existing.title) }
             let answer = try await pause(on: .sameFile(existing: existing.id, title: existing.title), ask, txn, then: .inspecting)
             duplicates = if case let .replace(id) = answer { .replace(id) } else { .keepBoth }
         }
-        let staged = try await materialize(kind: kind, source: source, staging: staging, txn: txn, passphrase: options.passphrase)
+        let staged = try await materialize(kind: kind, source: activeSource, staging: staging, txn: txn, passphrase: options.passphrase)
 
         await txn.transition(to: .normalizing)
         let audited: RunningTotals
@@ -83,7 +102,7 @@ struct ImportPipeline: Sendable {
         let firstFolder = located.relativePath.split(separator: "/").first.map(String.init)
         let title = Self.title(from: kind == .folder ? firstFolder.map { URL(filePath: $0) } ?? source.url : source.url)
         // Only a Windows program carries a payload worth reading; other sources skip the probe.
-        let payload = kind == .pe ? try? PEOverlayScanner.scan(source.url) : nil
+        let payload = kind == .pe ? try? PEOverlayScanner.scan(activeSource.url) : nil
         let scanIndex = staging.appending(path: "scan.sqlite")
         let report = try detect(
             root: gameRoot,
@@ -196,37 +215,34 @@ struct ImportPipeline: Sendable {
         switch kind {
         case .folder:
             totals = try await stage(from: source.url, to: stagedRoot, txn: txn)
+            (stagedRoot, totals, sourceBytes) = try await unwrapNested(
+                stagedRoot: stagedRoot,
+                totals: totals,
+                sourceBytes: sourceBytes,
+                staging: staging,
+                txn: txn,
+                passphrase: passphrase
+            )
         case .cab:
             totals = try await extractCab(source.url, to: stagedRoot, txn: txn)
             sourceBytes = fileSize(source.url)
         case .zip, .sevenZip, .tar, .gzip, .xz, .zstd, .rar4, .rar5:
             totals = try await extractArchive(source.url, to: stagedRoot, txn: txn, passphrase: passphrase)
             sourceBytes = (kind == .rar4 || kind == .rar5) ? try RarExtractor.sourceBytes(source.url) : fileSize(source.url)
-            var depth = 1
-            while let inner = GameRootLocator.nestedArchive(in: stagedRoot) {
-                depth += 1
-                if let v = EntryValidator(limits: limits).checkNesting(depth: depth) {
-                    throw ImportFailure.safetyViolation(v)
-                }
-                let next = staging.appending(path: "Original-\(depth)", directoryHint: .isDirectory)
-                totals = try await extractArchive(inner, to: next, txn: txn, passphrase: passphrase)
-                let innerKind = try ContainerSniffer.identify(inner)
-                sourceBytes = (innerKind == .rar4 || innerKind == .rar5) ? try RarExtractor.sourceBytes(inner) : fileSize(inner)
-                try FileManager.default.removeItem(at: stagedRoot)
-                stagedRoot = next
-            }
-            if let installer = Self.loneInstaller(in: stagedRoot) {
-                let next = staging.appending(path: "Original-installer", directoryHint: .isDirectory)
-                (totals, sourceBytes) = try await extractInstaller(installer, to: next, txn: txn, passphrase: passphrase)
-                try FileManager.default.removeItem(at: stagedRoot)
-                stagedRoot = next
-            }
+            (stagedRoot, totals, sourceBytes) = try await unwrapNested(
+                stagedRoot: stagedRoot,
+                totals: totals,
+                sourceBytes: sourceBytes,
+                staging: staging,
+                txn: txn,
+                passphrase: passphrase
+            )
         case .pe:
             (totals, sourceBytes) = try await extractInstaller(source.url, to: stagedRoot, txn: txn, passphrase: passphrase)
         case .asar:
             totals = try await extractAsar(source.url, to: stagedRoot, txn: txn)
             sourceBytes = fileSize(source.url)
-        case .godotPack:
+        case .godotPack, .swf:
             (totals, sourceBytes) = try await stageWhole(source.url, to: stagedRoot, txn: txn)
         case .unknown:
             throw ImportFailure.unsupportedContainer(firstBytesHex: ContainerSniffer.firstBytesHex(source.url))
@@ -288,6 +304,14 @@ struct ImportPipeline: Sendable {
             // Godot opens its own self-contained executables (`--main-pack Game.exe` finds the pack from the tail),
             // and a pack's offsets can be absolute within the .exe, so the file is kept whole rather than cut out.
             (totals, sourceBytes) = try await stageWhole(url, to: stagedRoot, txn: txn)
+        case let .flashSWF(offset, swfSize):
+            (totals, sourceBytes) = try await extractFlashProjector(
+                url,
+                offset: offset,
+                swfSize: swfSize,
+                to: stagedRoot,
+                txn: txn
+            )
         case let .enigmaVB(offset):
             // The virtual files are the game; the packed program stays behind like any installer's.
             let size = fileSize(url) ?? 0
@@ -299,6 +323,8 @@ struct ImportPipeline: Sendable {
                     .extract(url, sectionOffset: offset, to: stagedRoot) { reporter.report($0, $1) }
             } catch let v as SafetyViolation {
                 throw ImportFailure.safetyViolation(v)
+            } catch let e as ExtractionError {
+                throw Self.failure(e)
             }
             sourceBytes = size
         case .appendedRar:
@@ -339,7 +365,7 @@ struct ImportPipeline: Sendable {
         guard files.count == 1, (try? ContainerSniffer.identify(files[0])) == .pe,
               let payload = try? PEOverlayScanner.scan(files[0]) else { return nil }
         switch payload.kind {
-        case .cab, .appendedZip, .appendedSevenZip, .appendedRar, .enigmaVB: return files[0]
+        case .cab, .appendedZip, .appendedSevenZip, .appendedRar, .enigmaVB, .flashSWF: return files[0]
         default: return nil
         }
     }
@@ -395,7 +421,115 @@ struct ImportPipeline: Sendable {
             return try AsarExtractor(limits: limits).extract(url, to: stagedRoot)
         } catch let v as SafetyViolation {
             throw ImportFailure.safetyViolation(v)
+        } catch let e as ExtractionError {
+            throw Self.failure(e)
         }
+    }
+
+    /// Coordinates reading a source URL so iCloud Drive / FileProvider files finish downloading before POSIX reads.
+    private static func coordinateRead(of url: URL) throws -> URL {
+        var coordinationError: NSError?
+        var resolved = url
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { coordinated in
+            resolved = coordinated
+        }
+        if let coordinationError {
+            throw ImportFailure.unreadableSource(coordinationError.localizedDescription)
+        }
+        return resolved
+    }
+
+    private func unwrapNested(
+        stagedRoot initialRoot: URL,
+        totals initialTotals: RunningTotals,
+        sourceBytes initialSourceBytes: Int64?,
+        staging: URL,
+        txn: ImportTransaction,
+        passphrase: String?
+    ) async throws -> (URL, RunningTotals, Int64?) {
+        var stagedRoot = initialRoot
+        var totals = initialTotals
+        var sourceBytes = initialSourceBytes
+        var depth = 1
+        while let inner = GameRootLocator.nestedArchive(in: stagedRoot) {
+            depth += 1
+            if let v = EntryValidator(limits: limits).checkNesting(depth: depth) {
+                throw ImportFailure.safetyViolation(v)
+            }
+            let next = staging.appending(path: "Original-\(depth)", directoryHint: .isDirectory)
+            totals = try await extractArchive(inner, to: next, txn: txn, passphrase: passphrase)
+            let innerKind = try ContainerSniffer.identify(inner)
+            sourceBytes = (innerKind == .rar4 || innerKind == .rar5) ? try RarExtractor.sourceBytes(inner) : fileSize(inner)
+            try FileManager.default.removeItem(at: stagedRoot)
+            stagedRoot = next
+        }
+        if let installer = Self.loneInstaller(in: stagedRoot) {
+            let next = staging.appending(path: "Original-installer", directoryHint: .isDirectory)
+            (totals, sourceBytes) = try await extractInstaller(installer, to: next, txn: txn, passphrase: passphrase)
+            try FileManager.default.removeItem(at: stagedRoot)
+            stagedRoot = next
+        }
+        return (stagedRoot, totals, sourceBytes)
+    }
+
+    /// Carves the embedded SWF out of a Windows Flash Projector executable so the Windows stub is left behind.
+    private func extractFlashProjector(
+        _ url: URL,
+        offset: Int64,
+        swfSize: Int64,
+        to stagedRoot: URL,
+        txn: ImportTransaction
+    ) async throws -> (RunningTotals, Int64?) {
+        try StorageBudget.require(.forCopy(bytes: swfSize), at: paths.root)
+        await txn.transition(to: .extracting(.init(completedBytes: 0, totalBytes: swfSize)))
+        try FileManager.default.createDirectory(at: stagedRoot, withIntermediateDirectories: true)
+        let base = url.deletingPathExtension().lastPathComponent
+        let swfName = (base.isEmpty ? "game" : base) + ".swf"
+        let dst = stagedRoot.appending(path: swfName)
+        let inFD = Darwin.open(url.path(percentEncoded: false), O_RDONLY)
+        guard inFD >= 0 else { throw ImportFailure.unreadableSource(String(cString: strerror(errno))) }
+        defer { Darwin.close(inFD) }
+        let outFD = Darwin.open(dst.path(percentEncoded: false), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o644)
+        guard outFD >= 0 else { throw ImportFailure.extractionFailed(entry: swfName, underlying: String(cString: strerror(errno))) }
+        defer { Darwin.close(outFD) }
+
+        let chunkSize = 256 << 10
+        let buf = UnsafeMutableRawPointer.allocate(byteCount: chunkSize, alignment: 16)
+        defer { buf.deallocate() }
+        let reporter = ProgressReporter(txn: txn, total: swfSize)
+        var pos = offset
+        var remaining = swfSize
+        var written: Int64 = 0
+        while remaining > 0 {
+            try Task.checkCancellation()
+            let want = Int(min(Int64(chunkSize), remaining))
+            let n = Darwin.pread(inFD, buf, want, off_t(pos))
+            if n < 0 {
+                if errno == EINTR { continue }
+                throw ImportFailure.extractionFailed(entry: swfName, underlying: String(cString: strerror(errno)))
+            }
+            if n == 0 {
+                throw ImportFailure.extractionFailed(entry: swfName, underlying: "truncated Flash projector")
+            }
+            var sent = 0
+            while sent < n {
+                let w = Darwin.write(outFD, buf.advanced(by: sent), n - sent)
+                if w < 0 {
+                    if errno == EINTR { continue }
+                    throw ImportFailure.extractionFailed(entry: swfName, underlying: String(cString: strerror(errno)))
+                }
+                sent += w
+            }
+            pos += Int64(n)
+            remaining -= Int64(n)
+            written += Int64(n)
+            reporter.report(written, swfName)
+        }
+        var totals = RunningTotals()
+        totals.entries = 1
+        totals.declaredBytes = swfSize
+        totals.writtenBytes = written
+        return (totals, swfSize)
     }
 }
 

@@ -48,11 +48,15 @@ struct PlayerScreen: View {
         // their profile. Left to follow the device, an RGSS engine's window could turn portrait under a landscape host
         // and draw its picture off-screen.
         let web = WebProfile.derive(from: descriptor)
-        let landscape: Set<EngineFamily> = [.renpy, .rpgMaker2000, .rpgMaker2003, .rpgMakerXP, .rpgMakerVX, .rpgMakerVXAce]
+        let desktopLandscape: Set<EngineFamily> = [.rpgMaker2000, .rpgMaker2003, .rpgMakerXP, .rpgMakerVX, .rpgMakerVXAce]
         // ScummVM: graphical adventures are landscape; interactive fiction (Glk) is text with a keyboard, which
-        // ScummVM itself keeps up in portrait.
+        // ScummVM itself keeps up in portrait. Ren'Py defaults to landscape unless gui.init/config specifies portrait.
         let scummLandscape = descriptor.engine == .scummvm && descriptor.profile.overrides["scummvm.engineid"] != "glk"
-        let orientation: OrientationPreference = landscape.contains(descriptor.engine) || scummLandscape ? .landscape : web.orientation
+        let renpyOrientation: OrientationPreference = descriptor.profile.overrides["orientation"] == "portrait"
+            || snapshot.report.descriptor.profile.overrides["orientation"] == "portrait" ? .portrait : .landscape
+        let orientation: OrientationPreference = descriptor.engine == .renpy
+            ? renpyOrientation
+            : (desktopLandscape.contains(descriptor.engine) || scummLandscape ? .landscape : web.orientation)
         _host = State(initialValue: RuntimeHostViewController(sessionID: SessionID(), orientation: orientation))
         let overlay = SessionOverlay()
         // Ren'Py and Tyrano take taps and gestures themselves; a gamepad overlay would only sit on the text.
@@ -68,9 +72,17 @@ struct PlayerScreen: View {
             .statusBarHidden()
             // A thumb sliding off the pad must stay in the game: edge swipes need a second, deliberate swipe.
             .defersSystemGestures(on: .all)
-            .persistentSystemOverlays(.hidden)
             .overlay {
-                if let status = model.preparingMedia {
+                if leaving, failure == nil {
+                    HStack(spacing: Theme.s3) {
+                        ProgressView().tint(Theme.textPrimary)
+                        Text("Saving and closing…").font(.footnote.weight(.medium)).foregroundStyle(Theme.textPrimary)
+                    }
+                    .padding(.horizontal, Theme.s4)
+                    .padding(.vertical, 12)
+                    .glass(Capsule(), heavy: true)
+                    .transition(.opacity)
+                } else if let status = model.preparingMedia {
                     VStack(spacing: Theme.s3) {
                         ProgressView(value: status.fraction >= 0 ? status.fraction : nil)
                             .tint(Theme.textPrimary)
@@ -86,7 +98,7 @@ struct PlayerScreen: View {
                     .padding(Theme.s4)
                     .frame(maxWidth: 360)
                     .glass(radius: Theme.listRadius, heavy: true)
-                    .accessibilityElement(children: .combine)
+                    .accessibilityElement(children: .contain)
                     .transition(.opacity)
                 }
             }

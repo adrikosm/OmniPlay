@@ -21,7 +21,9 @@ public struct MediaRequirementAnalyzer: Analyzer {
         var seen = Set<String>()
         var files: [IndexedEntry] = []
         for p in patterns where files.count < Self.fileCap {
-            for e in ctx.glob(p, limit: Self.fileCap) where !e.isDir && !seen.contains(e.key) && MediaRules.kind(of: e.key) != nil {
+            for e in ctx.glob(p, limit: Self.fileCap) where !e.isDir && !seen.contains(e.key) {
+                let ext = MediaRules.pathExtension(e.key)
+                guard MediaRules.kind(of: e.key) != nil || ext == "rpgmvo" || ext == "ogg_" else { continue }
                 seen.insert(e.key)
                 files.append(e)
                 if files.count >= Self.fileCap {
@@ -88,9 +90,10 @@ public struct MediaRequirementAnalyzer: Analyzer {
     static func action(for info: MediaProbeResult, runtime: RuntimeIdentifier, ctx: ScanContext) -> MediaRequirement.Action? {
         let ext = MediaRules.pathExtension(info.path)
         let stem = ext.isEmpty ? info.path : String(info.path.dropLast(ext.count + 1))
-        // MV picks .ogg or .m4a by what it thinks WebKit plays; with no .m4a beside it, the shim keeps it on .ogg,
-        // which the web runtime decodes itself.
-        if case .web = runtime, ext == "ogg", info.audio != .opus, !ctx.exists(stem + ".m4a") {
+        // MV picks .ogg or .m4a by what it thinks WebKit plays; with no .m4a (or encrypted .rpgmvm/.m4a_) beside it,
+        // the shim keeps it on .ogg, which the web runtime decodes itself.
+        if case .web = runtime, (ext == "ogg" || ext == "rpgmvo" || ext == "ogg_"), info.audio != .opus,
+           !ctx.exists(stem + ".m4a") && !ctx.exists(stem + ".rpgmvm") && !ctx.exists(stem + ".m4a_") {
             return .shim("audioFileExtOgg")
         }
         guard let engine = engine(for: runtime), let kind = MediaRules.kind(of: info.path),

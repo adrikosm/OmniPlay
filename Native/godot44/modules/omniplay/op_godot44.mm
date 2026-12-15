@@ -8,10 +8,14 @@
 #include "core/config/project_settings.h"
 #include "core/input/input.h"
 #include "core/input/input_event.h"
+#include "core/object/message_queue.h"
 #include "core/os/keyboard.h"
 #include "core/os/main_loop.h"
 #include "core/version.h"
 #include "main/main.h"
+#include "scene/main/scene_tree.h"
+#include "scene/main/window.h"
+#include "servers/rendering_server.h"
 #import "platform/ios/app_delegate.h"
 #import "platform/ios/godot_view.h"
 #import "platform/ios/os_ios.h"
@@ -26,12 +30,13 @@
 
 #include <atomic>
 
+#include "../../../godot/modules/omniplay/op_godot_pc.inc"
 #include "../../../godot/modules/omniplay/op_godot_state.inc" // shared with 4.7
 
 #define OP_EXPORT extern "C" __attribute__((visibility("default")))
 
 // user:// and the cache go where OmniPlay keeps the game's saves and caches (stock iOS Godot uses Documents).
-class OmniPlayOS : public OS_IOS {
+class OmniPlayOS : public OmniPlayPC<OS_IOS> {
 public:
 	String user_dir;
 	String cache_dir;
@@ -58,16 +63,25 @@ OP_EXPORT int op_godot44_setup(int argc, char **argv, const char *user_dir, cons
 	os = new OmniPlayOS();
 	os->user_dir = String::utf8(user_dir ? user_dir : "");
 	os->cache_dir = String::utf8(cache_dir ? cache_dir : "");
+	op_files::configure_from(argc, argv, user_dir);
 	Error err = Main::setup(argv[0], argc - 1, &argv[1], false);
 	if (err != OK) {
 		status = OP_GODOT44_STATUS_FAILED;
 		return err;
 	}
 	os->initialize_modules();
+	// Desktop exports configured for Vulkan cannot start Vulkan on iOS without MoltenVK; map to Metal.
+	for (const char *key : { "rendering/rendering_device/driver.ios", "rendering/rendering_device/driver" }) {
+		if (String(ProjectSettings::get_singleton()->get_setting(key, "")).to_lower() == "vulkan") {
+			ProjectSettings::get_singleton()->set_setting(key, "metal");
+		}
+	}
 	// Desktop exports carry only S3TC/BPTC textures, chosen under the "s3tc"/"bptc" features, which the phone's GPU
 	// does not report: every such texture fails to load (4.5 added a decompressible fallback; 4.4 has none). Claiming
 	// the features picks them, and GLES3 decompresses what the GPU cannot sample, as the Godot 3 shim does.
 	ProjectSettings::get_singleton()->set("_custom_features", "s3tc,bptc");
+	// The Metal driver keeps no pipeline cache of Godot's kind; looking for one only leaves an empty user://vulkan.
+	ProjectSettings::get_singleton()->set_setting("rendering/rendering_device/pipeline_cache/enable", false);
 	// Compiled shaders are a cache, not the game's data: without this they land in user://, among the saves (and in
 	// every save backup). The renderer reads the path when setup2 creates it.
 	if (!os->cache_dir.is_empty())
@@ -97,6 +111,7 @@ OP_EXPORT void op_godot44_request(int command) {
 	case OP_GODOT44_COMMAND_PAUSE:
 		if (status == OP_GODOT44_STATUS_RUNNING) {
 			os->on_focus_out();
+			op_close::flush();
 			[controller.godotView stopRendering];
 			status = OP_GODOT44_STATUS_PAUSED;
 		}
@@ -112,13 +127,35 @@ OP_EXPORT void op_godot44_request(int command) {
 			status = OP_GODOT44_STATUS_RUNNING;
 		}
 		break;
-	case OP_GODOT44_COMMAND_STOP:
-		// Godot cannot be set up again in this process; stopping sends the game what iOS sends on backgrounding
-		// (NOTIFICATION_APPLICATION_PAUSED, where games save) and stops drawing.
+	case OP_GODOT44_COMMAND_ABANDON:
+		// The engine crashed: only what backgrounding does, nothing that runs more of the game.
 		if (status == OP_GODOT44_STATUS_RUNNING || status == OP_GODOT44_STATUS_PAUSED) {
 			os->on_enter_background();
 			[controller.godotView stopRendering];
 			status = OP_GODOT44_STATUS_STOPPED;
+		}
+		break;
+	case OP_GODOT44_COMMAND_CLOSE:
+		if (status == OP_GODOT44_STATUS_RUNNING || status == OP_GODOT44_STATUS_PAUSED) {
+			status = OP_GODOT44_STATUS_RUNNING;
+			[controller.godotView startRendering]; // the game may need frames to finish its save
+			op_close::ask();
+		}
+		break;
+	case OP_GODOT44_COMMAND_STOP:
+		if (status == OP_GODOT44_STATUS_RUNNING || status == OP_GODOT44_STATUS_PAUSED) {
+			op_close::flush();
+			os->on_enter_background();
+			op_close::flush();
+			[controller.godotView stopRendering];
+			status = OP_GODOT44_STATUS_STOPPED;
+			op_close::leave_tree();
+		}
+		break;
+	case OP_GODOT44_COMMAND_TERMINATE:
+		if (status == OP_GODOT44_STATUS_RUNNING || status == OP_GODOT44_STATUS_PAUSED) {
+			op_close::run_out(os);
+			op_godot44_request(OP_GODOT44_COMMAND_STOP);
 		}
 		break;
 	default:
@@ -144,6 +181,13 @@ OP_EXPORT void op_godot44_key(const char *name, int pressed) {
 	event->set_keycode(key);
 	event->set_physical_keycode(key);
 	event->set_pressed(pressed != 0);
+	if (pressed != 0) {
+		if (strcmp(name, "Space") == 0) {
+			event->set_unicode(U' ');
+		} else if (name[0] && !name[1] && (unsigned char)name[0] >= 32 && (unsigned char)name[0] < 127) {
+			event->set_unicode((char32_t)(unsigned char)name[0]);
+		}
+	}
 	Input::get_singleton()->parse_input_event(event);
 }
 
@@ -154,6 +198,7 @@ OP_EXPORT void op_godot44_app_event(int event) {
 	case 0: os->on_focus_out(); break;
 	case 1:
 		os->on_enter_background();
+		op_close::flush();
 		resume_owed = status == OP_GODOT44_STATUS_PAUSED;
 		break;
 	// Paused from the menu: leave the engine asleep; on_exit_background would restart rendering and audio.

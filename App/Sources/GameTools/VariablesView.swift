@@ -149,6 +149,7 @@ struct VariablesView: View {
         .modifier(BackToTopPastEnd(proxy: proxy))
         }
         .scrollDismissesKeyboard(.interactively)
+        .keyboardDoneToolbar()
         .canvas()
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
@@ -442,9 +443,23 @@ struct VariablesView: View {
                 everything = nil // the next search reads the game afresh
             } else if tools.capabilities.contains(.nested) {
                 let q = query.trimmingCharacters(in: .whitespaces)
-                result = try await tools.inspector.inspect(.search(
-                    category: category, query: q, names: scope != .value, values: scope != .name, page: page
+                // Fetch up to 200 deep matches and group nested hits under their top-level containers so searching
+                // "money" puts `player` / `player.bank` at the top and opens directly to `money`.
+                let raw = try await tools.inspector.inspect(.search(
+                    category: category, query: q, names: scope != .value, values: scope != .name, page: StatePage(size: 200)
                 ))
+                let grouped = StateSearch.groupNestedResults(
+                    hits: raw.entries,
+                    query: q,
+                    names: scope != .value,
+                    values: scope != .name
+                )
+                result = StateInspectionResult(
+                    entries: Array(grouped.dropFirst(page.offset).prefix(page.size)),
+                    page: page,
+                    hasMore: page.offset + page.size < grouped.count,
+                    total: grouped.count
+                )
             } else {
                 let all: [StateEntry] = if let cached = everything, cached.category == category {
                     cached.entries
@@ -453,7 +468,12 @@ struct VariablesView: View {
                 }
                 guard current else { return }
                 everything = (category, all)
-                let found = all.filter { Self.matches($0, query: query, scope: scope) }
+                let found = StateSearch.filterAndRank(
+                    all,
+                    query: query,
+                    names: scope != .value,
+                    values: scope != .name
+                )
                 result = StateInspectionResult(
                     entries: Array(found.dropFirst(page.offset).prefix(page.size)),
                     page: page,
@@ -485,10 +505,10 @@ struct VariablesView: View {
     private func stillMatching(_ category: StateCategory, _ remembered: [StateTarget: StateValue]) async throws -> [StateEntry] {
         let all = try await readAll(category, limit: Self.rememberLimit)
         let number = Double(equals.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ""))
-        return all.filter { entry in
-            remembered[entry.target].map { find.keeps(entry.value, was: $0, equals: number) } == true &&
-                Self.matches(entry, query: query, scope: scope)
+        let moved = all.filter { entry in
+            remembered[entry.target].map { find.keeps(entry.value, was: $0, equals: number) } == true
         }
+        return StateSearch.filterAndRank(moved, query: query, names: scope != .value, values: scope != .name)
     }
 
     /// Shown while the bridge answers `notInGame`: the title screen, or a game still loading.
@@ -505,23 +525,9 @@ struct VariablesView: View {
         }
     }
 
-    /// A name or number contains the query; a text value contains it; a number or switch equals it.
+    /// Delegates to `StateSearch.filterAndRank` so recursive container & value search matches everywhere.
     static func matches(_ entry: StateEntry, query: String, scope: SearchScope) -> Bool {
-        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !q.isEmpty else { return true }
-        let byName = entry.name.lowercased().contains(q) || entry.target.number.map { String($0) == q } == true
-        let byValue: Bool = switch entry.value {
-        case let .string(text): text.lowercased().contains(q)
-        case let .int(n): String(n) == q.replacingOccurrences(of: ",", with: "")
-        case let .double(d): Double(q) == d
-        case let .bool(on): (on ? ["on", "true"] : ["off", "false"]).contains(q)
-        default: entry.value.shortText.lowercased().contains(q)
-        }
-        switch scope {
-        case .all: return byName || byValue
-        case .name: return byName
-        case .value: return byValue
-        }
+        !StateSearch.filterAndRank([entry], query: query, names: scope != .value, values: scope != .name).isEmpty
     }
 
     private func refresh(_ result: StateMutationResult) {

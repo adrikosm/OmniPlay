@@ -39,14 +39,11 @@ public enum KiriKiriWeb {
         return "index.html?" + query
     }
 
-    /// The game's files as the page registers them: `[{path, size}]`, paths rooted at the game with a leading slash.
-    static func manifest(gameRoot: URL) -> Data {
-        var files: [[String: Any]] = []
-        try? LazyDirectoryWalker.walk(root: gameRoot) { entry in
-            if !entry.isDirectory {
-                files.append(["path": "/" + entry.relativePath, "size": entry.fileSize])
-            }
-            return .continue
+    /// The game's files as the page registers them: `[{path, size}]`, built from the in-memory overlay snapshot
+    /// without re-walking disk.
+    static func manifest(resolver: OverlayResolver) -> Data {
+        let files: [[String: Any]] = resolver.allFiles(excludingLayers: [layerName]).map {
+            ["path": "/" + $0.realRelativePath, "size": $0.size]
         }
         return (try? JSONSerialization.data(withJSONObject: files)) ?? Data("[]".utf8)
     }
@@ -59,16 +56,17 @@ public enum KiriKiriWeb {
     /// The page cannot tell the player anything, so `onUnreadableSaves` (the game must not start) and `onSaveFailure`
     /// (a write was lost) carry the player's message to the host.
     static func routes(
-        gameRoot: URL,
+        resolver: OverlayResolver,
         saves: URL,
         session: SessionID,
         onUnreadableSaves: @escaping @Sendable (String) -> Void,
         onSaveFailure: @escaping @Sendable (String) -> Void
     ) -> [String: @Sendable (HTTPRequest) async -> HTTPResponse] {
         let json = [("Content-Type", "application/json")]
+        let cachedManifest = manifest(resolver: resolver)
         return [
             "/omniplay-files": { _ in
-                HTTPResponse(status: 200, headers: json, body: .data(manifest(gameRoot: gameRoot)))
+                HTTPResponse(status: 200, headers: json, body: .data(cachedManifest))
             },
             "/omniplay-saves": { _ in
                 // Every save goes out in one body, so the total is bounded, not just each file. Past the bound the

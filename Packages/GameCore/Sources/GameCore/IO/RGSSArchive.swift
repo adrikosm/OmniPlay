@@ -38,28 +38,25 @@ public enum RGSSArchive {
     public static func validate(_ url: URL) throws -> Int {
         let name = url.lastPathComponent
         func invalid(_ reason: String) -> Invalid { Invalid(file: name, reason: reason) }
-        guard let handle = try? FileHandle(forReadingFrom: url) else { throw invalid("it cannot be read") }
-        defer { try? handle.close() }
-        let length = try UInt64(url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
+        guard let mapped = try? Data(contentsOf: url, options: .alwaysMapped) else { throw invalid("it cannot be read") }
+        let length = UInt64(mapped.count)
+        guard length >= 8 else { throw invalid("an entry runs past the end of the file") }
 
-        func read(_ count: Int, at offset: UInt64) throws -> Data {
-            guard offset + UInt64(count) <= length else { throw invalid("an entry runs past the end of the file") }
-            try handle.seek(toOffset: offset)
-            guard let data = try handle.read(upToCount: count), data.count == count else {
-                throw invalid("an entry runs past the end of the file")
+        return try mapped.withUnsafeBytes { raw in
+            func word(at offset: UInt64) throws -> UInt32 {
+                guard offset <= length, length - offset >= 4 else {
+                    throw invalid("an entry runs past the end of the file")
+                }
+                return UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: Int(offset), as: UInt32.self))
             }
-            return data
-        }
-        func word(at offset: UInt64) throws -> UInt32 {
-            try read(4, at: offset).withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(as: UInt32.self)) }
-        }
 
-        let header = try read(8, at: 0)
-        guard header.prefix(7) == Data("RGSSAD\0".utf8) else { throw invalid("it has no RGSSAD header") }
-        switch header[7] {
-        case 1: return try walkVersion1(length: length, word: word, invalid: invalid)
-        case 3: return try walkVersion3(length: length, word: word, invalid: invalid)
-        default: throw invalid("unknown archive version \(header[7])")
+            let magic = Data(raw.prefix(7))
+            guard magic == Data("RGSSAD\0".utf8) else { throw invalid("it has no RGSSAD header") }
+            switch raw[7] {
+            case 1: return try walkVersion1(length: length, word: word, invalid: invalid)
+            case 3: return try walkVersion3(length: length, word: word, invalid: invalid)
+            default: throw invalid("unknown archive version \(raw[7])")
+            }
         }
     }
 

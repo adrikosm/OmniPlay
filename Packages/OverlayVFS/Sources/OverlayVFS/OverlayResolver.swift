@@ -54,15 +54,19 @@ public enum OverlayError: Error, Equatable, Sendable {
 }
 
 /// The logical union `Overrides/* → Generated/ → Original/ → RTP/`. iOS has no filesystem overlay, so the
-/// union is resolved here through the case-insensitive index: one lookup across the layers, the first in priority order wins.
+/// union is resolved here through an immutable in-memory snapshot loaded once from the case-insensitive index:
+/// O(1) lock-free lookup and O(1) directory listing with zero SQLite queries during gameplay.
 public struct OverlayResolver: Sendable {
     public let layers: [OverlayLayer]
     public let index: PathIndex
     /// Per-session logical → logical redirects (normalized keys), consulted before any tier. One hop only.
     public let aliases: [String: String]
+    private let snapshot: [String: Resolution]
+    private let childrenByParent: [String: [Resolution]]
 
     public init(layers: [OverlayLayer], index: PathIndex, aliases: [String: String] = [:]) {
-        self.layers = layers.sorted { $0.priority > $1.priority }
+        let sortedLayers = layers.sorted { $0.priority > $1.priority }
+        self.layers = sortedLayers
         self.index = index
         var normalized: [String: String] = [:]
         for (from, to) in aliases {
@@ -71,6 +75,30 @@ public struct OverlayResolver: Sendable {
             }
         }
         self.aliases = normalized
+
+        // Build one immutable merged snapshot in priority order (highest priority wins).
+        let rankByName = Dictionary(uniqueKeysWithValues: sortedLayers.enumerated().map { ($1.name, ($0, $1)) })
+        let allRows = (try? index.allEntries(layers: sortedLayers.map(\.name))) ?? []
+        var best: [String: (rank: Int, resolution: Resolution)] = [:]
+        best.reserveCapacity(allRows.count)
+        for row in allRows {
+            guard let (rank, layer) = rankByName[row.layer] else { continue }
+            if let existing = best[row.key], existing.rank <= rank {
+                continue
+            }
+            best[row.key] = (rank, Resolution(layer: layer, entry: row))
+        }
+        var merged: [String: Resolution] = [:]
+        merged.reserveCapacity(best.count)
+        var children: [String: [(key: String, res: Resolution)]] = [:]
+        for (key, pair) in best {
+            merged[key] = pair.resolution
+            children[PathKey.parent(of: key), default: []].append((key, pair.resolution))
+        }
+        self.snapshot = merged
+        self.childrenByParent = children.mapValues { list in
+            list.sorted { $0.key < $1.key }.map(\.res)
+        }
     }
 
     public func resolve(_ logicalPath: String) -> Resolution? {
@@ -81,58 +109,30 @@ public struct OverlayResolver: Sendable {
         if let target = aliases[key] {
             key = target
         }
-        let found = (try? index.lookup(layers: layers.map(\.name), key: key)) ?? []
-        for layer in layers {
-            if let e = found.first(where: { $0.layer == layer.name }) {
-                return Resolution(layer: layer, entry: e)
-            }
-        }
-        return nil
+        return snapshot[key]
     }
 
     /// Direct children of a logical directory merged across layers; a higher-priority layer shadows lower ones.
-    /// Pages of 500 indexed rows per layer; only the set of keys already emitted is held.
     public func list(directory: String) -> AsyncStream<Resolution> {
         let key = directory.isEmpty ? "" : PathPolicy.validateLogical(directory)
+        let items = key.flatMap { childrenByParent[$0] } ?? []
         return AsyncStream { continuation in
-            guard let key else { continuation.finish(); return }
-            var seen = Set<String>()
-            for layer in layers {
-                var offset = 0
-                while true {
-                    guard let page = try? index.children(layer: layer.name, directoryKey: key, limit: PathIndex.batchSize, offset: offset),
-                          !page.isEmpty else { break }
-                    for e in page where !seen.contains(e.key) {
-                        seen.insert(e.key)
-                        continuation.yield(Resolution(layer: layer, entry: e))
-                    }
-                    offset += page.count
-                }
+            for item in items {
+                continuation.yield(item)
             }
             continuation.finish()
         }
     }
 
-    /// A URL the caller may write. Only `overrides`, `generated` and `saves` layers are writable; `Original/` never is.
-    /// The entry is indexed immediately so later resolves see it.
-    public func writableURL(_ logicalPath: String, in tier: ContentTier, layerName: String? = nil) throws -> URL {
-        guard [.overrides, .generated, .saves].contains(tier) else { throw OverlayError.readOnlyTier(tier) }
-        guard PathPolicy.validateLogical(logicalPath) != nil else { throw OverlayError.invalidPath(logicalPath) }
-        guard let layer = layers.first(where: { $0.tier == tier && (layerName == nil || $0.name == layerName) })
-        else { throw OverlayError.noLayer(tier) }
-        let rel = logicalPath.replacingOccurrences(of: "\\", with: "/")
-        let url = layer.root.appending(path: rel)
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
-        try index.upsert(layer: layer.name, relativePath: rel, isDirectory: false, size: size)
-        return url
+    /// Direct children synchronously from the in-memory snapshot.
+    public func listSync(directory: String) -> [Resolution] {
+        guard let key = directory.isEmpty ? "" : PathPolicy.validateLogical(directory) else { return [] }
+        return childrenByParent[key] ?? []
     }
 
-    /// Index every layer that exists on disk.
-    public func indexAll() throws {
-        for layer in layers where FileManager.default.fileExists(atPath: layer.root.path(percentEncoded: false)) {
-            try index.rebuild(layer: layer.name, root: layer.root)
-        }
+    /// Every non-directory file in the merged snapshot, optionally excluding named layers (e.g. engine bundles).
+    public func allFiles(excludingLayers: Set<String> = []) -> [Resolution] {
+        snapshot.values.filter { !$0.isDirectory && !excludingLayers.contains($0.layer.name) }
     }
 }
 

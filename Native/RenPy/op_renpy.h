@@ -62,6 +62,12 @@ const char *op_renpy_session(void);
 // does: the paused engine waits here so the host's UI keeps drawing and taking touches.
 void op_renpy_idle(double seconds);
 
+// Blocks on CFRunLoop until op_renpy_request(OP_RENPY_COMMAND_RUN) wakes it via CFRunLoopStop. Zero timer polling.
+void op_renpy_park(void);
+
+// Hides SDL's active game window immediately (called on QuitException so teardown does not leave a black frame).
+void op_renpy_hide_window(void);
+
 // The UIWindow SDL opened for the game, or NULL before it exists. SDL 2.0.20 predates UIScene and creates it
 // without one, so the host attaches it to its own scene; until then the window is never shown.
 void *op_renpy_window(void);
@@ -79,6 +85,7 @@ int op_renpy_state_request(const char *json, op_renpy_state_reply_fn reply, void
 const char *op_renpy_state_take(void);
 void op_renpy_state_reply(const char *json);
 void *op_renpy_state_cancel(void);
+void *op_renpy_state_cancel_for(void *expected);
 
 #ifdef __cplusplus
 }

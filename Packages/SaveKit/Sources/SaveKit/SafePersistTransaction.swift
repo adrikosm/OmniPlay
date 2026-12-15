@@ -56,12 +56,18 @@ public struct SafePersistTransaction: Sendable {
                 try await verifyAfterReload()
             } catch {
                 if let backupDir {
-                    try? await SaveVault.restore(
-                        snapshot: backupDir,
-                        into: location,
-                        identityHash: identityHash,
-                        mode: .replace
-                    )
+                    do {
+                        _ = try await SaveVault.restore(
+                            snapshot: backupDir,
+                            into: location,
+                            identityHash: identityHash,
+                            mode: .replace,
+                            takeBackup: false
+                        )
+                    } catch let rollbackError {
+                        OPLog.log(.save, .error, "save rollback after verify failure failed: \(rollbackError)")
+                        throw PersistError.verifyFailed("\(error); rollback also failed: \(rollbackError)")
+                    }
                 }
                 throw PersistError.verifyFailed(String(describing: error))
             }

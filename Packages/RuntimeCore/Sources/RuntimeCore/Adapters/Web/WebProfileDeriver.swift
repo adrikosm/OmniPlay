@@ -39,9 +39,15 @@ public struct WebProfile: Sendable, Hashable {
     public var rpgMaker = false
     /// A KiriKiri game: served with the KrKr2 Web engine (`KiriKiriWeb`).
     public var kirikiri = false
+    /// A Flash (.swf) game: served with the Ruffle WebAssembly player (`RuffleWeb`).
+    public var flash = false
     /// The host's pause when the page (re)loads, so a page reloaded behind the pause menu starts paused.
     public var paused = false
-    public var headerPolicy: HeaderPolicy { HeaderPolicy(coopCoep: coopCoep) }
+    /// When false (default), web games cannot contact remote hosts; enable per game for CDN-dependent HTML5 titles.
+    public var allowExternalNetwork = false
+    public var headerPolicy: HeaderPolicy {
+        HeaderPolicy(coopCoep: coopCoep, allowExternalNetwork: allowExternalNetwork)
+    }
 
     /// What the loopback server tries when a game asks for a movie or sound under an extension it did not ship.
     /// RPG Maker asks for `.mp4` here (the compat script says WebM cannot play), and MZ often ships only `.webm`, which WebKit plays;
@@ -82,6 +88,11 @@ public struct WebProfile: Sendable, Hashable {
             p.touchNative = true
             p.orientation = .landscape
             p.nwUndefined = false
+        case .flash:
+            p.flash = true
+            p.orientation = .landscape
+            p.nwUndefined = false
+            p.pageScroll = false
         default:
             p.nwUndefined = hints["webSubFamily"] == nil
             p.touchNative = tyrano
@@ -119,6 +130,7 @@ public struct WebProfile: Sendable, Hashable {
             p.imageCacheCapMB = cap
         }
         p.fill = hints["screen"] == "fill"
+        p.allowExternalNetwork = hints["allowExternalNetwork"] == "true"
         p.liveTranslation = p.rpgMaker && !(hints["liveTranslation"] ?? "").isEmpty
         if let dpr = hints["devicePixelRatio"].flatMap(Int.init), (1 ... 3).contains(dpr) {
             p.devicePixelRatio = dpr

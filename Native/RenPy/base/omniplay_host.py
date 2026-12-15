@@ -12,10 +12,14 @@
 # beneath it on the main thread, which can only run again once this one has returned.
 
 import gc
+import io
 import json
 import os
 import shutil
+import stat
 import sys
+import threading
+import time
 
 COMMAND_RUN, COMMAND_PAUSE, COMMAND_STOP = 0, 1, 2
 STATUS_BOOTING, STATUS_RUNNING, STATUS_PAUSED, STATUS_PARKED = 1, 2, 3, 5
@@ -52,6 +56,11 @@ def library():
             _library.op_renpy_state_reply.argtypes = [ctypes.c_char_p]
         except AttributeError:
             pass  # a framework built before the state mailbox
+        for sym in ("op_renpy_park", "op_renpy_hide_window"):
+            try:
+                getattr(_library, sym).argtypes = []
+            except AttributeError:
+                pass
     return _library
 
 
@@ -127,7 +136,19 @@ def start_session():
     if state is not None:
         state.forget_frozen()
 
-    start_write_layer(_session.get("basedir"), _session.get("writedir"), _session.get("overlays"))
+    basedir = _session.get("basedir")
+    if basedir and os.path.isdir(basedir):
+        try:
+            os.chdir(basedir)
+        except OSError:
+            pass
+    start_write_layer(basedir, _session.get("writedir"), _session.get("overlays"))
+    try:
+        bring_shipped_saves(basedir, _session.get("savedir"))
+    except Exception:
+        import traceback
+
+        traceback.print_exc()
 
     # The host script lives in a writable folder, because Ren'Py writes the compiled .rpyc beside it.
     hostdir = _session.get("hostdir")
@@ -146,6 +167,23 @@ def start_session():
         os.environ["RENPY_SEARCHPATH"] = native(hostdir)
     else:
         os.environ.pop("RENPY_SEARCHPATH", None)
+
+
+def bring_shipped_saves(basedir, savedir):
+    """
+    On a PC Ren'Py also keeps saves in game/saves, so a folder copied from one holds the player's progress there. On
+    phones it does not look: before the game's first run they are copied to where this one saves.
+    """
+    shipped = os.path.join(basedir or "", "game", "saves")
+    if not savedir or not os.path.isdir(shipped) or os.path.exists(os.path.join(savedir, "persistent")):
+        return
+    for name in os.listdir(shipped):
+        target = os.path.join(savedir, name)
+        if (name.endswith("-LT1.save") or name == "persistent") and not os.path.exists(target):
+            shutil.copyfile(os.path.join(shipped, name), target + ".new")
+            made = os.stat(os.path.join(shipped, name))
+            os.utime(target + ".new", (made.st_atime, made.st_mtime))
+            os.rename(target + ".new", target)
 
 
 # Everything below that Ren'Py calls is a top-level function: Ren'Py snapshots its modules by pickling their
@@ -233,7 +271,11 @@ def mirror_scripts(mirror, dirs):
                         break
 
     keep = set()
-    for source in sorted(wanted):
+    lib = library()
+    for idx, source in enumerate(sorted(wanted)):
+        if idx % 50 == 49:
+            # Keep CrashGuard heartbeat alive during huge cold-boot script trees.
+            lib.op_renpy_idle(0.0)
         target, compiled = wanted[source]
         link = os.path.join(mirror, source)
         try:
@@ -277,11 +319,16 @@ def prune_scripts(mirror, keep):
     worse than no link: Ren'Py would fall back to the stale .rpyc next to it and play a script that is gone.
     """
     suffixes = tuple(suffix for pair in SCRIPT_SOURCES for suffix in pair)
+    lib = library()
+    checked = 0
     for here, subdirs, files in os.walk(mirror):
         subdirs[:] = [d for d in subdirs if not d.startswith(".")]
         at = os.path.relpath(here, mirror)
         at = "" if at == "." else at + "/"
         for name in files:
+            checked += 1
+            if checked % 100 == 0:
+                lib.op_renpy_idle(0.0)
             if name.endswith(suffixes) and at + name not in keep:
                 try:
                     os.remove(os.path.join(here, name))
@@ -313,6 +360,38 @@ def install_elide():
     if renpy.lexer.elide_filename is not elide_filename:
         _elide_filename = renpy.lexer.elide_filename
         renpy.lexer.elide_filename = elide_filename
+    patch(renpy.script.Script, "assign_names", steady_names)
+
+
+def steady_names(assign_names):
+    """
+    Ren'Py names the statements it compiles after the time of day, and a save finds its place in the story by those
+    names. Compiled files live in the cache folder here (mirror_scripts), which iOS may empty and a restored backup does
+    not have: compiled again, the script would no longer fit any save. Named after the source instead, it always does.
+    """
+
+    def call(self, stmts, fn):
+        import zlib
+
+        import renpy
+
+        try:
+            source = renpy.loader.load(fn[len("game/"):] if fn.startswith("game/") else fn)
+            version = zlib.crc32(source.read()) & 0x7FFFFFFF
+            source.close()
+        except Exception:
+            return assign_names(self, stmts, fn)
+        nodes = renpy.script.collapse_stmts(stmts)
+        taken = set(node.name for node in nodes)
+        serial = 0
+        for node in nodes:
+            if node.name is None:
+                while (fn, version, serial) in taken:
+                    serial += 1
+                node.name = (fn, version, serial)
+                serial += 1
+
+    return call
 
 
 def elide_filename(fn):
@@ -398,8 +477,26 @@ def _rel(path):
 
 
 def _save_removed():
-    with _orig["open"](os.path.join(_write_root, ".omniplay-removed.json"), "w") as f:
-        json.dump(sorted(_write_removed), f)
+    path = os.path.join(_write_root, ".omniplay-removed.json")
+    with _orig["open"](path + ".new", "w") as f:
+        f.write(u"" + json.dumps(sorted(_write_removed)))
+    _orig["rename"](path + ".new", path)
+
+
+def _real_exists(path):
+    """os.path.exists and isdir ask os.stat, which is this layer's own by now."""
+    try:
+        _orig["stat"](path)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _real_isdir(path):
+    try:
+        return stat.S_ISDIR(_orig["stat"](path).st_mode)
+    except (OSError, ValueError):
+        return False
 
 
 def _missing(path):
@@ -422,11 +519,23 @@ def _layer_open(path, mode="r", *args, **kwargs):
     rel = _rel(path)
     if rel is None:
         return opener(path, mode, *args, **kwargs)
+    # Python 3.9's pathlib opens the file itself, at the path it was given, whatever name arrives here.
+    kwargs.pop("opener", None)
     target = _written(rel)
     if any(c in mode for c in "wax+"):
         folder = os.path.dirname(target)
         if not os.path.isdir(folder):
             _orig["makedirs"](folder)
+        # Copy-on-Write for append / read-write modes so existing file contents are preserved.
+        if any(c in mode for c in "a+") and not _orig["exists"](target) and rel not in _write_removed:
+            src_existing = _overlay_path(rel)
+            if src_existing is None and _orig["exists"](path):
+                src_existing = path
+            if src_existing is not None and os.path.isfile(src_existing):
+                try:
+                    shutil.copyfile(src_existing, target)
+                except OSError:
+                    pass
         if rel in _write_removed:
             _write_removed.discard(rel)
             _save_removed()
@@ -466,7 +575,7 @@ def _layer_listdir(path="."):
         for folder in _overlays:
             folders.append(os.path.join(folder, sub) if sub else folder)
     for folder in folders:
-        if os.path.isdir(folder):
+        if _real_isdir(folder):
             found = True
             names.update(_orig["listdir"](folder))
     if not found:
@@ -491,41 +600,212 @@ def _layer_remove(path, *args, **kwargs):
         raise _missing(path)
 
 
+def _layer_lstat(path, *args, **kwargs):
+    rel = _rel(path)
+    if rel is not None:
+        if _orig["exists"](_written(rel)):
+            return _orig["lstat"](_written(rel), *args, **kwargs)
+        if rel in _write_removed:
+            raise _missing(path)
+        over = _overlay_path(rel)
+        if over is not None:
+            return _orig["lstat"](over, *args, **kwargs)
+    return _orig["lstat"](path, *args, **kwargs)
+
+
+def _layer_makedirs(path, mode=0o777, exist_ok=False):
+    rel = _rel(path)
+    if rel is None:
+        if PY2:
+            return _orig["makedirs"](path, mode)
+        return _orig["makedirs"](path, mode, exist_ok=exist_ok)
+    target = _written(rel)
+    if PY2:
+        if os.path.isdir(target) and exist_ok:
+            return
+        return _orig["makedirs"](target, mode)
+    return _orig["makedirs"](target, mode, exist_ok=exist_ok)
+
+
 def _layer_mkdir(path, *args, **kwargs):
     rel = _rel(path)
     if rel is None:
         return _orig["mkdir"](path, *args, **kwargs)
-    return _orig["mkdir"](_written(rel), *args, **kwargs)
+    target = _written(rel)
+    parent = os.path.dirname(target)
+    if parent and not os.path.isdir(parent):
+        _orig["makedirs"](parent)
+    return _orig["mkdir"](target, *args, **kwargs)
 
 
 def _layer_rename(src, dst, *args, **kwargs):
-    if _rel(src) is None and _rel(dst) is None:
+    rel_src, rel_dst = _rel(src), _rel(dst)
+    if rel_src is None and rel_dst is None:
         return _orig["rename"](src, dst, *args, **kwargs)
-    with _layer_open(src, "rb") as f:
-        data = f.read()
-    with _layer_open(dst, "wb") as f:
-        f.write(data)
-    _layer_remove(src)
+    if os.path.isdir(src):
+        for name in _layer_listdir(src):
+            _layer_rename(os.path.join(src, name), os.path.join(dst, name))
+        if rel_src is not None:
+            _layer_rmdir(src)
+        return
+    target = dst if rel_dst is None else _written(rel_dst)
+    folder = os.path.dirname(target)
+    if folder and not _real_isdir(folder):
+        _orig["makedirs"](folder)
+    # Games write a save under another name and rename it into place; the last step is one rename here too, so an app
+    # killed at any moment leaves the old file or the new one.
+    ready = src if rel_src is None else _written(rel_src)
+    if not _real_exists(ready):
+        ready = target + ".new"
+        with _layer_open(src, "rb") as f:
+            data = f.read()
+        with _orig["open"](ready, "wb") as f:
+            f.write(data)
+    _orig["rename"](ready, target)
+    gone = rel_src is not None and _real_exists(src) and rel_src not in _write_removed
+    if gone or rel_dst in _write_removed:
+        if gone:
+            _write_removed.add(rel_src)
+        _write_removed.discard(rel_dst)
+        _save_removed()
+
+
+def _layer_rmdir(path, *args, **kwargs):
+    rel = _rel(path)
+    if rel is None:
+        return _orig["rmdir"](path, *args, **kwargs)
+    if _real_isdir(_written(rel)):
+        _orig["rmdir"](_written(rel))
+    elif not os.path.isdir(path):
+        raise _missing(path)
+    if _real_isdir(path) and rel not in _write_removed:
+        _write_removed.add(rel)
+        _save_removed()
+
+
+def _layer_access(path, mode, *args, **kwargs):
+    """Whatever the game can see in its own folder, it can write: the layer takes it."""
+    if _rel(path) is None:
+        return _orig["access"](path, mode, *args, **kwargs)
+    return os.path.exists(path)
+
+
+def _layer_utime(path, *args, **kwargs):
+    return _orig["utime"](_changed(path), *args, **kwargs)
+
+
+def _layer_chmod(path, mode, *args, **kwargs):
+    # shutil.copy passes on the sealed original's read-only mode; the game still has to be able to write its copy.
+    target = _changed(path)
+    return _orig["chmod"](target, mode if target is path else mode | 0o200, *args, **kwargs)
+
+
+def _layer_chflags(path, *args, **kwargs):
+    return _orig["chflags"](_changed(path), *args, **kwargs)
+
+
+def _changed(path):
+    """The game's own copy of a file in the layer, where shutil.copy sets dates and permissions; else `path`."""
+    rel = _rel(path)
+    return path if rel is None or not _real_exists(_written(rel)) else _written(rel)
+
+
+def _layer_scandir(path="."):
+    rel = _rel(path)
+    if rel is None:
+        return _orig["scandir"](path)
+    # Materialize merged entries across write layer, overlays, and original dir.
+    seen = set()
+    entries = []
+    folders = [_written(rel)]
+    if _overlays and (rel == "game" or rel.startswith("game/")):
+        sub = "" if rel == "game" else rel[5:]
+        for folder in _overlays:
+            folders.append(os.path.join(folder, sub) if sub else folder)
+    folders.append(path)
+    prefix = os.path.join(rel, "") if rel else ""
+    found = False
+    for folder in folders:
+        if _real_isdir(folder):
+            found = True
+            for e in _orig["scandir"](folder):
+                if e.name == ".omniplay-removed.json" or e.name in seen or prefix + e.name in _write_removed:
+                    continue
+                seen.add(e.name)
+                entries.append(e)
+    if not found:
+        raise _missing(path)
+
+    return _Entries(entries)
+
+
+class _Entries(object):
+    """What os.scandir returns: an iterator (os.walk calls next on it) and a context manager."""
+
+    def __init__(self, entries):
+        self._next = iter(entries)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return next(self._next)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def close(self):
+        pass
 
 
 def install_write_layer():
     if _orig:
         return
-    try:
-        import builtins
-    except ImportError:  # Python 2
+    # Not by trying `builtins` first: the 7.8 engine ships python-future, whose module of that name nothing reads.
+    if PY2:
         import __builtin__ as builtins
-    import io
+    else:
+        import builtins
 
-    _orig.update(open=io.open, bopen=builtins.open, stat=os.stat, listdir=os.listdir, remove=os.remove, mkdir=os.mkdir,
-                 rename=os.rename, makedirs=os.makedirs, exists=os.path.exists)
+    _orig.update(open=io.open, bopen=builtins.open, stat=os.stat, lstat=os.lstat, listdir=os.listdir, remove=os.remove,
+                 mkdir=os.mkdir, rename=os.rename, makedirs=os.makedirs, exists=_real_exists, rmdir=os.rmdir, access=os.access, utime=os.utime,
+                 chmod=os.chmod)
+    if hasattr(os, "scandir"):
+        _orig["scandir"] = os.scandir
+        os.scandir = _layer_scandir
     builtins.open = _layer_bopen
     io.open = _layer_open
     os.stat = _layer_stat
+    os.lstat = _layer_lstat
     os.listdir = _layer_listdir
     os.remove = os.unlink = _layer_remove
     os.mkdir = _layer_mkdir
+    os.makedirs = _layer_makedirs
     os.rename = _layer_rename
+    if hasattr(os, "replace"):
+        os.replace = _layer_rename
+    os.rmdir = _layer_rmdir
+    os.access = _layer_access
+    os.utime = _layer_utime
+    os.chmod = _layer_chmod
+    if hasattr(os, "chflags"):
+        _orig["chflags"] = os.chflags
+        os.chflags = _layer_chflags
+    # shutil.rmtree deletes by names relative to an open folder, which the layer would take for the game's own files.
+    shutil._use_fd_functions = False
+    try:
+        import pathlib
+
+        accessor = pathlib._NormalAccessor
+    except (ImportError, AttributeError):
+        return  # Python 2 has no pathlib, and 3.12's asks os itself
+    # Python 3.9's keeps the functions as class attributes, where one written in Python would be called as a method.
+    for name in ("stat", "lstat", "listdir", "scandir", "mkdir", "unlink", "rmdir", "rename", "replace", "chmod", "utime"):
+        if hasattr(accessor, name):
+            setattr(accessor, name, staticmethod(getattr(os, name)))
 
 
 _index_files = None
@@ -600,6 +880,13 @@ def run_game():
     try:
         _main()
     except renpy.game.QuitException as e:
+        # Hide SDL window immediately so the player never sees a frozen black screen during teardown/parking.
+        hide = getattr(library(), "op_renpy_hide_window", None)
+        if hide is not None and not e.relaunch:
+            try:
+                hide()
+            except Exception:
+                pass
         # A game that asks to relaunch itself starts over in place; subprocess cannot start a copy on iOS.
         if not keep and not e.relaunch:
             raise
@@ -660,6 +947,10 @@ def park():
     lib.op_renpy_request(COMMAND_STOP)
     lib.op_renpy_set_status(STATUS_PARKED)
     sys.stdout.write("OmniPlay: game ended; engine parked\n")
+    park_fn = getattr(lib, "op_renpy_park", None)
+    if park_fn is not None:
+        park_fn()
+        return
     while lib.op_renpy_command() != COMMAND_RUN:
         # A stop that lands after the host named a game (status BOOTING) but before this loop saw RUN would leave the
         # engine looking busy for good; parked is what it is.
@@ -1023,6 +1314,7 @@ def token_free_init():
 def periodic():
     """Called about twenty times a second from the game's interaction loop."""
     global _running
+    import renpy
 
     lib = library()
     command = lib.op_renpy_command()
@@ -1032,15 +1324,56 @@ def periodic():
         command = lib.op_renpy_command()
 
     if command == COMMAND_STOP:
-        import renpy
-
-        raise renpy.game.QuitException()
+        leave()
 
     if not _running:
         _running = True
         lib.op_renpy_set_status(STATUS_RUNNING)
 
+    # A picture an autosave thread waits for; Ren'Py takes it when it next draws or rests, which can be too late.
+    renpy.game.interface.check_background_screenshot()
+    checkpoint()
     drain_state(lib)
+
+
+_leaving = False
+QUIT_LABEL_SECONDS = 2.0
+
+
+def leave():
+    """
+    The host's stop, as Ren'Py's own Quit would do it: the progress is saved, the game's _quit_slot and its `quit` label
+    get their turn, and nothing that goes wrong there keeps the player in.
+    """
+    global _leaving
+    import renpy
+
+    started = time.time()
+
+    def hurry(frame, event, arg):
+        # The host waits 8 seconds. shortcut: a label that waits inside one call (time.sleep) is not interrupted; the
+        # host then gives up on the engine as on any hung game, with the progress already saved.
+        if time.time() > started + QUIT_LABEL_SECONDS:
+            raise GiveWay()
+        return hurry
+
+    try:
+        # The quit label may show something, which brings this call back: the player has already left.
+        if not _leaving:
+            _leaving = True
+            checkpoint("now")
+            started = time.time()
+            sys.settrace(hurry)
+            renpy.exports.quit(save=not (renpy.store.main_menu or renpy.store._in_replay))
+    except (renpy.game.QuitException, GiveWay):
+        pass
+    except Exception:
+        import traceback
+
+        traceback.print_exc()
+    finally:
+        sys.settrace(None)
+    raise renpy.game.QuitException()
 
 
 def drain_state(lib):
@@ -1069,12 +1402,21 @@ def pause(lib):
     snapshot = _session.get("snapshot")
     if snapshot:
         try:
-            renpy.exports.screenshot(snapshot)
+            # Uncompressed: the host reads it once and deletes it, and compressing a full-size frame held the pause up
+            # for most of a second on a phone.
+            data = io.BytesIO()
+            renpy.display.module.save_png(renpy.display.draw.screenshot(renpy.game.interface.surftree), data, 0)
+            with open(snapshot, "wb") as f:
+                f.write(data.getvalue())
         except Exception:
             pass
 
     renpy.audio.audio.pause_all()
     lib.op_renpy_set_status(STATUS_PAUSED)
+
+    # The app can be ended while it is paused. Saved from a thread, which has Python to itself while the host's run loop
+    # waits: the menu is already up and its animation never stops for this.
+    checkpoint("pause")
 
     try:
         while lib.op_renpy_command() == COMMAND_PAUSE:
@@ -1084,6 +1426,500 @@ def pause(lib):
     finally:
         renpy.audio.audio.unpause_all()
         lib.op_renpy_set_status(STATUS_RUNNING)
+
+
+# ---- Progress ----
+#
+# Ren'Py autosaves at choices and every 200 interactions, and when the player quits from the game's menu. Here the
+# player leaves through the host's menu and iOS ends the app without notice, so the host keeps a checkpoint of its own:
+# an ordinary autosave, in the game's own Load screen, refreshed a few seconds behind the player and whenever the game is
+# paused, sent to the background or left. Where the game has autosaves off (config.has_autosave, _autosave) it goes to
+# "_reload-1" instead, the slot Ren'Py itself uses on phones, which no Load screen lists and the host's Saves page does.
+
+HIDDEN_SLOT = "_reload-1"
+CHECKPOINT_SECONDS = 5.0
+# The game's own autosaves closer together than this share one slot: skipping from choice to choice would otherwise
+# replace all ten within a minute and leave nothing older to go back to.
+AUTOSAVE_SPREAD = 120.0
+REWIND_SECONDS = 20.0
+PICTURE_SECONDS = 30.0  # reading the picture back costs the game a frame, so not at every checkpoint
+
+_log = None  # the rollback log (one per playthrough, and per load) everything below is about
+_saved = None  # the statement the newest autosave holds
+_marks = {}  # "host" -> (time of its newest file, play time in it); "game" -> (the same, when its slot was opened)
+_last = 0.0  # when the last checkpoint was tried, and how long it took
+_cost = 0.0
+_aborted = 0
+_thumbnail = None
+_pictured = 0.0
+_complaints = set()
+_seen = None  # the statement the last tick saw
+_log_lock = threading.RLock()
+_breathing = None  # the thread that saves behind the game, when it last let the game have Python, and whether to stop
+_breath = 0.0
+_give_way = False
+
+
+def install_saves():
+    """Called at init 999 of every game (omniplay_host.rpy)."""
+    global _log, _saved, _last, _cost, _aborted, _thumbnail, _leaving
+    import renpy
+
+    _log = _saved = _thumbnail = None
+    _last = _cost = 0.0
+    _aborted = 0
+    _leaving = False
+    _marks.clear()
+    _complaints.clear()
+
+    renpy.loadsave.safe_rename = renpy.savelocation.safe_rename = safe_rename
+    renpy.savelocation.FileLocation.rename = rename_slot
+    renpy.loadsave.autosave_thread_function = game_autosave
+    renpy.display.core.Interface.mobile_save = mobile_save
+    renpy.display.core.Interface.mobile_unlink = mobile_unlink
+    renpy.loadsave.dump = gentle_dump
+    patch(renpy.loadsave, "init", recovered_first)
+    patch(renpy.persistent, "dumps", gentle_dumps)
+    for name in ("begin", "rollback", "rollback_core"):
+        patch(renpy.rollback.RollbackLog, name, one_at_a_time)
+    patch(renpy.rollback.RollbackLog, "freeze", gentle_freeze)
+    for name in ("quit", "full_restart"):
+        patch(renpy.exports, name, saved_first)
+
+
+def patch(owner, name, wrapper):
+    """Once: Ren'Py's reload puts module functions back as they were, but not methods."""
+    original = getattr(owner, name, None)
+    if original is not None and not getattr(original, "_omniplay", False):
+        wrapped = wrapper(original)
+        wrapped._omniplay = True
+        setattr(owner, name, wrapped)
+
+
+def one_at_a_time(method):
+    """
+    A save prepares the rollback log in its thread, and the game must not move to another statement meanwhile: the save
+    gives way and is tried again.
+    """
+
+    def call(*args, **kwargs):
+        stop_saving(True)
+        with _log_lock:
+            stop_saving(False)
+            return method(*args, **kwargs)
+
+    return call
+
+
+def stop_saving(stop):
+    global _give_way
+    _give_way = stop
+
+
+# Saving a large state takes a second or more, and holds Python for all of it: in a thread or not, the picture would
+# stand still. So a save in a thread stops for a moment after every millisecond of work, and that is as long as the game
+# ever waits for it.
+
+
+class GiveWay(BaseException):
+    """Not an Exception: the code it passes through ignores those."""
+
+
+def breathe(_=None):
+    import renpy
+
+    if not _breath <= time.time() < _breath + 0.001:
+        if _give_way or renpy.revertable.mutate_flag:
+            raise GiveWay()
+        rest()
+
+
+def rest(_=None):
+    global _breath
+
+    if not _breath <= time.time() < _breath + 0.001:
+        time.sleep(0.001)
+        _breath = time.time()
+
+
+def gentle_freeze(freeze):
+    """Walks every object the game holds; Ren'Py calls `wait` at each."""
+
+    def call(self, wait=None):
+        import renpy
+
+        if _breathing != threading.current_thread():
+            return one_at_a_time(freeze)(self, wait)
+        with _log_lock:
+            unpurged = [rollback for rollback in self.log if not rollback.purged]
+            try:
+                return freeze(self, breathe)
+            except GiveWay:
+                for rollback in unpurged:
+                    rollback.purged = False
+                raise renpy.loadsave.SaveAbort()
+
+    return call
+
+
+def gentle_dump(o, f, *args, **kwargs):
+    """Replaces renpy.loadsave.dump. The pickler asks for a persistent id at every object; none has one."""
+    import renpy
+
+    if _breathing != threading.current_thread() or (PY2 and not renpy.config.use_cpickle):
+        return renpy.compat.pickle.dump(o, f, *args, **kwargs)
+    try:
+        dump_resting(o, f, breathe)
+    except GiveWay:
+        raise renpy.loadsave.SaveAbort()
+
+
+def dump_resting(o, f, at_each):
+    import renpy
+
+    if PY2:
+        import cPickle
+
+        pickler = cPickle.Pickler(f, renpy.compat.pickle.PROTOCOL)
+        pickler.persistent_id = at_each
+    else:
+        import pickle
+
+        class Pickler(pickle.Pickler):
+            def persistent_id(self, o):
+                return at_each()
+
+        pickler = Pickler(f, renpy.compat.pickle.PROTOCOL)
+    pickler.dump(o)
+
+
+def gentle_dumps(dumps):
+    """For the persistent data, which holds an entry for every line ever read."""
+
+    def call(o, *args, **kwargs):
+        if _breathing == threading.current_thread():
+            try:
+                f = io.BytesIO()
+                dump_resting(o, f, rest)
+                return f.getvalue()
+            except RuntimeError:
+                pass  # the game changed it meanwhile
+        return dumps(o, *args, **kwargs)
+
+    return call
+
+
+def saved_first(function):
+    """Quitting or going back to the main menu, from the game's own menus or its script."""
+
+    def call(*args, **kwargs):
+        checkpoint("now")
+        return function(*args, **kwargs)
+
+    return call
+
+
+def safe_rename(old, new):
+    """
+    Replaces renpy.loadsave.safe_rename, which deletes `new` before it renames and, if that fails, `old` too: an app
+    killed in between lost the save. A rename replaces `new` in one step, and the data is on disk before its name is.
+    """
+    with open(old, "rb") as f:
+        os.fsync(f.fileno())
+    os.rename(old, new)
+
+
+def rename_slot(self, old, new):
+    """Replaces savelocation.FileLocation.rename, which goes through a third name that a killed app leaves behind."""
+    import renpy
+
+    with renpy.savelocation.disk_lock:
+        if os.path.exists(self.filename(old)):
+            os.rename(self.filename(old), self.filename(new))
+            self.scan()
+
+
+def mobile_save(self):
+    """Replaces Interface.mobile_save: Ren'Py's own goes to a slot that nothing loads after the app has been ended."""
+    import renpy
+
+    checkpoint("now")
+    renpy.persistent.update(True)
+    renpy.persistent.save_on_quit_MP()
+
+
+def mobile_unlink(self):
+    """Replaces Interface.mobile_unlink: a checkpoint stays until a newer one replaces it."""
+
+
+def checkpoint_slot():
+    """"auto", the hidden slot where the game has autosaves off, or None where there is no progress to save."""
+    import renpy
+
+    store, log = renpy.store, renpy.game.log
+    if not renpy.config.save or log is None or log.current is None or store.main_menu or store._in_replay:
+        return None
+    if renpy.config.has_autosave and store._autosave:
+        return "auto"
+    if "_call_splashscreen_1" in renpy.game.contexts[0].get_return_stack():
+        return None
+    return HIDDEN_SLOT
+
+
+def in_menu():
+    import renpy
+
+    return bool(getattr(renpy.game.context().info, "_menu", False))
+
+
+def checkpoint(when="tick"):
+    """
+    Saves the player's progress if it moved since the last autosave. "tick" (from the interaction loop) does so every
+    few seconds in a thread, "pause" at once in a thread, "now" before returning. Never raises.
+    """
+    global _last, _log, _saved, _seen, _thumbnail
+    import renpy
+
+    try:
+        log = renpy.game.log
+        if log is not _log:
+            # A new game or a load, seen at its first tick: there is nothing to save until the player moves on, and what
+            # the slots hold is other progress.
+            _log, _saved = log, log.current
+            _thumbnail = None
+            _marks.clear()
+        advanced, _seen = log.current is not _seen, log.current
+        now = time.time()
+        # On the main thread the game stands still for a save, so only where a thread cannot do it: when skipping, or
+        # when the game changes its state all the time and the state is small. It is done as the player moves on.
+        skipping = bool(renpy.config.skipping)
+        main = when == "now" or (when == "tick" and (skipping or (_aborted > 2 and _cost < 0.25)))
+        # Saving takes a tenth of the time at most (half of it resting), however large the state is, or a hundredth on
+        # the main thread. A save that gave way to the game is tried again at once, twice.
+        if main:
+            wait = max(3 * CHECKPOINT_SECONDS, 100 * _cost)
+        else:
+            wait = 0 if 0 < _aborted <= 2 else max(CHECKPOINT_SECONDS, 10 * _cost)
+        if when == "tick" and (_last <= now < _last + wait or in_menu() or (main and not advanced)):
+            return
+        running = renpy.loadsave.autosave_not_running
+        if not running.is_set():
+            if when == "tick":
+                return
+            stop_saving(True)
+            # It may be waiting for this thread to take its picture.
+            while not running.wait(0.02) and time.time() < now + 3:
+                renpy.game.interface.check_background_screenshot()
+            stop_saving(False)
+            if not running.is_set():
+                return
+        _last = now
+
+        slot = checkpoint_slot()
+        if slot is not None:
+            slot = due(slot, when)
+        if slot is None and when != "tick":
+            return
+        if main and slot is not None:
+            save_checkpoint(slot, False)
+            return
+        if when == "pause":
+            take_thumbnail(False)
+        running.clear()
+        thread = threading.Thread(target=checkpoint_thread, args=(slot, when == "tick"))
+        thread.daemon = True
+        renpy.loadsave.autosave_thread = thread
+        thread.start()
+    except Exception:
+        complain()
+
+
+def due(slot, when):
+    """`slot` if the progress there is now still has to be saved, else None."""
+    import renpy
+
+    log = renpy.game.log
+    if log.current is _saved:
+        return None
+    if log.forward and when == "tick":
+        return None  # looking back; the newest checkpoint is further on
+    if renpy.exports.get_game_runtime() < _marks.get("host", (None, 0))[1] - REWIND_SECONDS:
+        # Rolled back a good way and on from there, or left there: the place it came from keeps its slot.
+        _marks.pop("host")
+    return slot
+
+
+def checkpoint_thread(slot, picture):
+    global _breathing
+    import renpy
+
+    try:
+        _breathing = threading.current_thread()
+        if slot is not None:
+            save_checkpoint(slot, True, picture)
+        else:
+            renpy.persistent.update()
+    except Exception:
+        complain()
+    finally:
+        _breathing = None
+        renpy.loadsave.autosave_not_running.set()
+
+
+def save_checkpoint(slot, background, picture=True):
+    global _cost
+    import renpy
+
+    interface = renpy.game.interface
+    before = interface.screenshot
+    if picture:
+        take_thumbnail(background)
+    started = time.time()
+    try:
+        write_autosave("host", slot, background)
+        _cost = time.time() - started
+    finally:
+        _cost = max(_cost, time.time() - started)
+        # Left there, the picture would end up in a save the game makes from its script.
+        if interface.screenshot is _thumbnail and not in_menu():
+            interface.screenshot = before if before is not _thumbnail else None
+    if background:
+        renpy.persistent.update()
+
+
+def take_thumbnail(background):
+    """
+    The picture the next save takes: the game as it stands, or in the game's own menu the one from the way in (from the
+    last checkpoint if there is none).
+    """
+    global _thumbnail, _pictured
+    import renpy
+
+    interface = renpy.game.interface
+    if in_menu():
+        interface.screenshot = interface.screenshot or _thumbnail
+    elif background and _thumbnail and _pictured <= time.time() < _pictured + PICTURE_SECONDS:
+        interface.screenshot = _thumbnail
+    else:
+        renpy.exports.take_screenshot(background=background)
+        _thumbnail = interface.screenshot
+        _pictured = time.time()
+
+
+def game_autosave(take_screenshot):
+    """
+    Replaces loadsave.autosave_thread_function, the body of every autosave the game or Ren'Py starts. The same save, but
+    spread over the slots by time, never leaving a gap when it fails, and saying why.
+    """
+    global _breathing
+    import renpy
+
+    try:
+        _breathing = threading.current_thread()
+        if take_screenshot:
+            renpy.exports.take_screenshot(background=True)
+        write_autosave("game", "auto", True)
+        renpy.loadsave.autosave_counter = 0
+        renpy.loadsave.did_autosave = True
+    except Exception:
+        complain()
+    finally:
+        _breathing = None
+        renpy.loadsave.autosave_not_running.set()
+
+
+def write_autosave(kind, slot, background):
+    """
+    Writes one autosave and only then makes room for it, so a failure costs nothing. Each kind refreshes the slot it
+    opened (the game's for AUTOSAVE_SPREAD seconds, the host's for the whole playthrough) instead of pushing an older
+    one out.
+    """
+    global _saved, _aborted
+    import renpy
+
+    config, loadsave = renpy.config, renpy.loadsave
+    current, runtime = renpy.game.log.current, renpy.exports.get_game_runtime()
+    extra_info = config.auto_save_extra_info() if config.auto_save_extra_info else ""
+    try:
+        loadsave.save("_auto" if slot == "auto" else slot, extra_info=extra_info, mutate_flag=background)
+    except loadsave.SaveAbort:
+        _aborted += 1
+        raise
+    except Exception:
+        _saved = current  # it would fail the same way until the player moves on
+        raise
+    if slot == "auto":
+        written, since = _marks.get(kind, (None, 0))
+        if kind == "host":
+            since = runtime
+        elif not since <= time.time() < since + AUTOSAVE_SPREAD:
+            written, since = None, time.time()
+        _marks[kind] = (place_autosave(written), since)
+    _saved = current
+    _aborted = 0
+
+
+def autosave_prefix():
+    import renpy
+
+    callback = renpy.config.autosave_prefix_callback
+    return callback() if callback else "auto-"
+
+
+def place_autosave(written, source="_auto"):
+    """Moves `source` into the first autosave slot, over the one written at `written`, else an empty or the last one."""
+    import renpy
+
+    loadsave, prefix = renpy.loadsave, autosave_prefix()
+    count = 1
+    while count < renpy.config.autosave_slots:
+        time_there = loadsave.location.mtime(prefix + str(count))
+        if time_there is None or time_there == written:
+            break
+        count += 1
+    loadsave.cycle_saves(prefix, count)
+    loadsave.rename_save(source, prefix + "1")
+    return loadsave.location.mtime(prefix + "1")
+
+
+def recovered_first(init):
+    """Ren'Py opens the saves here, before any of the game's labels or menus can look for the newest."""
+
+    def call():
+        init()
+        recover_autosave()
+
+    return call
+
+
+def recover_autosave():
+    """
+    A save that was finished but not put in place when the app was ended: an autosave, or the one Ren'Py made on the way
+    to the background before OmniPlay kept checkpoints. If it is the newest, it becomes the first autosave.
+    """
+    import renpy
+
+    try:
+        if not renpy.config.has_autosave:
+            return
+        mtime, prefix = renpy.loadsave.location.mtime, autosave_prefix()
+        for source in ("_auto", HIDDEN_SLOT):
+            slots = range(1, renpy.config.autosave_slots + 1)
+            if (mtime(source) or 0) > max([mtime(prefix + str(i)) or 0 for i in slots] or [0]):
+                place_autosave(None, source)
+    except Exception:
+        complain()
+
+
+def complain():
+    """Ren'Py swallows what goes wrong in an autosave; the log says it, once per reason."""
+    import renpy
+    import traceback
+
+    kind, error = sys.exc_info()[:2]
+    if kind is not renpy.loadsave.SaveAbort and repr(error) not in _complaints:
+        _complaints.add(repr(error))
+        sys.stdout.write("OmniPlay: an autosave failed\n" + traceback.format_exc())
 
 
 def exited(code):

@@ -52,8 +52,8 @@ struct SaveKitTests {
             )
         }
         #expect(try Data(contentsOf: target) == Data("after".utf8))
-        // Three transactions plus the restore that followed the failed verification.
-        #expect(SaveVault.snapshots(location: loc).count == 4)
+        // One pre-edit snapshot per transaction; rollback on failed verification restores directly without snapshotting the bad state.
+        #expect(SaveVault.snapshots(location: loc).count == 3)
         #expect(((try? FileManager.default.contentsOfDirectory(atPath: loc.root.path(percentEncoded: false))) ?? [])
             .filter { $0.hasPrefix(".") }.isEmpty)
 

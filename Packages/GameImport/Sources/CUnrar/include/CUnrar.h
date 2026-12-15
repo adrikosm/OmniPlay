@@ -17,6 +17,7 @@ typedef struct {
 } OPRarEntry;
 /* Serializes UnRAR's process-global error handler until close. Never writes files. */
 OPRar *op_rar_open(const char *path, const char *password, int *error);
+OPRar *op_rar_open_list(const char *path, const char *password, int *error);
 int op_rar_next(OPRar *reader, OPRarEntry *entry);
 int op_rar_process(OPRar *reader, int skip, OPRarWrite write, void *context);
 const char *op_rar_missing_volume(OPRar *reader);

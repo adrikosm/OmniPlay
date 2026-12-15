@@ -21,6 +21,7 @@ typedef struct {
     AVStream *vst, *ast;
     struct SwsContext *sws;
     AVFrame *scaled, *decoded, *chunk;
+    AVPacket *enc_pkt;
     SwrContext *swr;
     AVAudioFifo *fifo;
     int64_t apts;
@@ -59,7 +60,7 @@ static int report(job *j, double seconds) {
 static int encode(job *j, AVCodecContext *enc, AVStream *st, AVFrame *frame) {
     int rc = avcodec_send_frame(enc, frame);
     if (rc < 0 && rc != AVERROR_EOF) return rc;
-    AVPacket *pkt = av_packet_alloc();
+    AVPacket *pkt = j->enc_pkt;
     if (!pkt) return AVERROR(ENOMEM);
     for (;;) {
         rc = avcodec_receive_packet(enc, pkt);
@@ -68,9 +69,9 @@ static int encode(job *j, AVCodecContext *enc, AVStream *st, AVFrame *frame) {
         av_packet_rescale_ts(pkt, enc->time_base, st->time_base);
         pkt->stream_index = st->index;
         rc = av_interleaved_write_frame(j->out, pkt);
+        av_packet_unref(pkt);
         if (rc < 0) break;
     }
-    av_packet_free(&pkt);
     return rc;
 }
 
@@ -214,7 +215,7 @@ static int open_decoder(job *j, int index, AVCodecContext **out, int slice_threa
     if (!ctx) return AVERROR(ENOMEM);
     avcodec_parameters_to_context(ctx, st->codecpar);
     ctx->pkt_timebase = st->time_base;
-    ctx->thread_count = 0;
+    ctx->thread_count = 2;
     if (slice_threads) ctx->thread_type = FF_THREAD_SLICE;  // no frame delay: colour and alpha frames pair up
     int rc = avcodec_open2(ctx, codec, NULL);
     if (rc < 0) { avcodec_free_context(&ctx); return rc; }
@@ -259,6 +260,12 @@ static int video_frame(job *j, AVFrame *frame) {
     if (j->in->start_time != AV_NOPTS_VALUE) seconds -= j->in->start_time / (double)AV_TIME_BASE;
     int64_t index = llrint(fmax(0, seconds) * j->fps);
     if (index <= j->last_index) return 0;  // faster than the output rate: dropped
+    j->last_index = index;
+    // Fast path: skip sws_scale completely when pixel format and dimensions already match the encoder.
+    if (frame->format == j->venc->pix_fmt && frame->width == j->venc->width && frame->height == j->venc->height) {
+        frame->pts = index;
+        return encode(j, j->venc, j->vst, frame);
+    }
     j->sws = sws_getCachedContext(j->sws, frame->width, frame->height, frame->format, j->venc->width, j->venc->height,
                                   j->venc->pix_fmt, SWS_BICUBIC, NULL, NULL, NULL);
     if (!j->sws) return AVERROR(EINVAL);
@@ -266,7 +273,6 @@ static int video_frame(job *j, AVFrame *frame) {
     if (rc < 0) return rc;
     sws_scale(j->sws, (const uint8_t *const *)frame->data, frame->linesize, 0, frame->height, j->scaled->data, j->scaled->linesize);
     j->scaled->pts = index;
-    j->last_index = index;
     return encode(j, j->venc, j->vst, j->scaled);
 }
 
@@ -334,25 +340,35 @@ int op_alpha_used(const char *input) {
     AVPacket *pkt = av_packet_alloc(), *a = av_packet_alloc();
     j->alpha = av_frame_alloc();
     if (rc >= 0 && (!pkt || !a || !j->alpha)) rc = AVERROR(ENOMEM);
-    while (rc >= 0 && !used && av_read_frame(j->in, pkt) >= 0) {
-        size_t size = 0;
-        const uint8_t *side = pkt->stream_index == j->vin
-            ? av_packet_get_side_data(pkt, AV_PKT_DATA_MATROSKA_BLOCKADDITIONAL, &size) : NULL;
-        uint64_t id = 0;
-        for (size_t i = 0; side && size > 8 && i < 8; i++) id = id << 8 | side[i];
-        if (id == 1) {
-            a->data = (uint8_t *)side + 8;
-            a->size = (int)(size - 8);
-            a->pts = pkt->pts;
-            if (avcodec_send_packet(j->vdec_alpha, a) >= 0) {
-                while (!used && avcodec_receive_frame(j->vdec_alpha, j->alpha) >= 0) {
-                    for (int y = 0; y < j->alpha->height && !used; y++) {
-                        const uint8_t *row = j->alpha->data[0] + (ptrdiff_t)y * j->alpha->linesize[0];
-                        for (int x = 0; x < j->alpha->width; x++) {
-                            if (row[x] < 255) { used = 1; break; }
+    int keyframes_checked = 0;
+    while (rc >= 0 && !used && keyframes_checked < 8 && av_read_frame(j->in, pkt) >= 0) {
+        if (pkt->stream_index == j->vin && (pkt->flags & AV_PKT_FLAG_KEY)) {
+            size_t size = 0;
+            const uint8_t *side = av_packet_get_side_data(pkt, AV_PKT_DATA_MATROSKA_BLOCKADDITIONAL, &size);
+            uint64_t id = 0;
+            for (size_t i = 0; side && size > 8 && i < 8; i++) id = id << 8 | side[i];
+            if (id == 1) {
+                a->data = (uint8_t *)side + 8;
+                a->size = (int)(size - 8);
+                a->pts = pkt->pts;
+                if (avcodec_send_packet(j->vdec_alpha, a) >= 0) {
+                    while (!used && avcodec_receive_frame(j->vdec_alpha, j->alpha) >= 0) {
+                        keyframes_checked++;
+                        for (int y = 0; y < j->alpha->height && !used; y++) {
+                            const uint8_t *row = j->alpha->data[0] + (ptrdiff_t)y * j->alpha->linesize[0];
+                            int x = 0;
+                            int w = j->alpha->width;
+                            for (; x + 8 <= w; x += 8) {
+                                uint64_t word;
+                                memcpy(&word, row + x, sizeof word);
+                                if (word != UINT64_MAX) { used = 1; break; }
+                            }
+                            for (; !used && x < w; x++) {
+                                if (row[x] < 255) { used = 1; break; }
+                            }
                         }
+                        av_frame_unref(j->alpha);
                     }
-                    av_frame_unref(j->alpha);
                 }
             }
         }
@@ -409,8 +425,9 @@ int op_transcode(const char *input, const char *output, const op_transcode_spec 
 
     j->decoded = av_frame_alloc();
     j->alpha = av_frame_alloc();
+    j->enc_pkt = av_packet_alloc();
     AVPacket *pkt = av_packet_alloc();
-    if (!j->decoded || !j->alpha || !pkt) { av_packet_free(&pkt); rc = AVERROR(ENOMEM); goto end; }
+    if (!j->decoded || !j->alpha || !j->enc_pkt || !pkt) { av_packet_free(&pkt); rc = AVERROR(ENOMEM); goto end; }
     while ((rc = av_read_frame(j->in, pkt)) >= 0) {
         AVCodecContext *dec = pkt->stream_index == j->vin ? j->vdec : pkt->stream_index == j->ain ? j->adec : NULL;
         if (dec) {
@@ -462,5 +479,6 @@ end:
     av_frame_free(&j->decoded);
     av_frame_free(&j->alpha);
     av_frame_free(&j->chunk);
+    av_packet_free(&j->enc_pkt);
     return rc;
 }

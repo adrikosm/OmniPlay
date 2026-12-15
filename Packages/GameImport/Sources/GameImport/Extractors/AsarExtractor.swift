@@ -1,3 +1,4 @@
+import Darwin
 import Diagnostics
 import Foundation
 import GameCore
@@ -43,11 +44,22 @@ public struct AsarExtractor: Sendable {
         let sourceBytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
         let validator = EntryValidator(limits: limits)
         var totals = RunningTotals()
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
+        let srcFD = Darwin.open(url.path(percentEncoded: false), O_RDONLY)
+        guard srcFD >= 0 else { throw ExtractionError.open("cannot open \(url.lastPathComponent)") }
+        defer { Darwin.close(srcFD) }
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        var createdDirs = Set<String>()
         var entries: [(path: String, node: [String: Any])] = []
-        Self.flatten(header.json["files"] as? [String: Any] ?? [:], prefix: "", limit: limits.maxEntries, into: &entries)
+        try Self.flatten(
+            header.json["files"] as? [String: Any] ?? [:],
+            prefix: "",
+            depth: 0,
+            maxDepth: limits.maxPathComponents,
+            limit: limits.maxEntries,
+            into: &entries
+        )
+        let copyBuf = UnsafeMutablePointer<UInt8>.allocate(capacity: Self.chunk)
+        defer { copyBuf.deallocate() }
         for (path, node) in entries {
             try Task.checkCancellation()
             let isDirectory = node["files"] != nil
@@ -64,21 +76,44 @@ public struct AsarExtractor: Sendable {
             case let .extract(rel):
                 let target = destination.appending(path: rel)
                 if isDirectory {
-                    try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+                    if createdDirs.insert(rel).inserted {
+                        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+                    }
                     continue
                 }
-                try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                if let slash = rel.lastIndex(of: "/") {
+                    let parent = String(rel[..<slash])
+                    if createdDirs.insert(parent).inserted {
+                        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    }
+                }
                 let written: Int64
                 if node["unpacked"] as? Bool == true {
-                    written = try Self.stream(from: unpackedRoot.appending(path: path), offset: 0, length: size, to: target)
+                    // Use sanitized `rel`, never raw `path`, and prefer O(1) APFS clonefile.
+                    let unpackedSource = unpackedRoot.appending(path: rel)
+                    if clonefile(unpackedSource.path(percentEncoded: false), target.path(percentEncoded: false), UInt32(CLONE_NOFOLLOW)) == 0 {
+                        let clonedSize = (try? target.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+                        if let size, clonedSize != size {
+                            try? FileManager.default.removeItem(at: target)
+                            throw ExtractionError.entry(path: rel, message: "asar unpacked body size mismatch")
+                        }
+                        written = clonedSize
+                    } else {
+                        let ufd = Darwin.open(unpackedSource.path(percentEncoded: false), O_RDONLY | O_NOFOLLOW)
+                        guard ufd >= 0 else { throw ExtractionError.open("missing unpacked file \(rel)") }
+                        defer { Darwin.close(ufd) }
+                        written = try Self.streamFD(from: ufd, offset: 0, length: size, to: target, buffer: copyBuf)
+                    }
                 } else {
                     guard let offsetText = node["offset"] as? String, let offset = UInt64(offsetText) else {
                         throw ImportFailure.unsupportedContainer(firstBytesHex: "asar: \(path) has no offset")
                     }
                     // Both numbers come from the archive; an overflowing sum would trap rather than fail the import.
                     let (start, overflow) = header.dataOffset.addingReportingOverflow(offset)
-                    guard !overflow else { throw ImportFailure.unsupportedContainer(firstBytesHex: "asar: \(path) offset out of range") }
-                    written = try Self.stream(from: url, offset: start, length: size, to: target)
+                    guard !overflow, start <= UInt64(Int64.max) else {
+                        throw ImportFailure.unsupportedContainer(firstBytesHex: "asar: \(path) offset out of range")
+                    }
+                    written = try Self.streamFD(from: srcFD, offset: Int64(start), length: size, to: target, buffer: copyBuf)
                 }
                 totals.writtenBytes += written
                 if let v = validator.checkWritten(totals, sourceBytes: sourceBytes) {
@@ -91,37 +126,62 @@ public struct AsarExtractor: Sendable {
     }
 
     /// Stops one past `limit`, so the validator refuses the count without the whole tree being copied first.
-    static func flatten(_ files: [String: Any], prefix: String, limit: Int, into out: inout [(path: String, node: [String: Any])]) {
+    static func flatten(
+        _ files: [String: Any],
+        prefix: String,
+        depth: Int,
+        maxDepth: Int,
+        limit: Int,
+        into out: inout [(path: String, node: [String: Any])]
+    ) throws {
+        guard depth <= maxDepth else {
+            throw SafetyViolation(rule: .invalidPath, entryPath: prefix, detail: "asar directory nesting exceeds \(maxDepth)")
+        }
         for name in files.keys.sorted() {
             guard out.count <= limit else { return }
             guard let node = files[name] as? [String: Any] else { continue }
             let path = prefix.isEmpty ? name : "\(prefix)/\(name)"
             out.append((path, node))
             if let children = node["files"] as? [String: Any] {
-                flatten(children, prefix: path, limit: limit, into: &out)
+                try flatten(children, prefix: path, depth: depth + 1, maxDepth: maxDepth, limit: limit, into: &out)
             }
         }
     }
 
-    /// Copies `length` bytes from `offset` of `source` into `target` in bounded slices.
-    static func stream(from source: URL, offset: UInt64, length: Int64?, to target: URL) throws -> Int64 {
-        let reader = try FileHandle(forReadingFrom: source)
-        defer { try? reader.close() }
-        try reader.seek(toOffset: offset)
-        _ = FileManager.default.createFile(atPath: target.path(percentEncoded: false), contents: nil)
-        let writer = try FileHandle(forWritingTo: target)
-        defer { try? writer.close() }
+    /// Copies `length` bytes from `offset` of an open `fd` via `pread` into `target` (`O_NOFOLLOW`).
+    static func streamFD(
+        from srcFD: Int32,
+        offset: Int64,
+        length: Int64?,
+        to target: URL,
+        buffer: UnsafeMutablePointer<UInt8>
+    ) throws -> Int64 {
+        let outFD = Darwin.open(target.path(percentEncoded: false), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o644)
+        guard outFD >= 0 else { throw ExtractionError.write(path: target.lastPathComponent, errno: errno) }
+        defer { Darwin.close(outFD) }
         var remaining = length ?? Int64.max
+        var curOffset = offset
         var written: Int64 = 0
         while remaining > 0 {
             let want = Int(min(Int64(chunk), remaining))
-            let piece = try autoreleasepool { try reader.read(upToCount: want) } ?? Data()
-            if piece.isEmpty {
-                break
+            let n = Darwin.pread(srcFD, buffer, want, off_t(curOffset))
+            if n < 0 {
+                if errno == EINTR { continue }
+                throw ExtractionError.entry(path: target.lastPathComponent, message: "asar read failed")
             }
-            try writer.write(contentsOf: piece)
-            written += Int64(piece.count)
-            remaining -= Int64(piece.count)
+            if n == 0 { break }
+            var done = 0
+            while done < n {
+                let w = Darwin.write(outFD, buffer.advanced(by: done), n - done)
+                if w < 0 {
+                    if errno == EINTR { continue }
+                    throw ExtractionError.write(path: target.lastPathComponent, errno: errno)
+                }
+                done += w
+            }
+            curOffset += Int64(n)
+            written += Int64(n)
+            remaining -= Int64(n)
         }
         if let length, written != length {
             throw ExtractionError.entry(path: target.lastPathComponent, message: "asar body truncated")

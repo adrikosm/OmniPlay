@@ -1,7 +1,7 @@
 {
   "arch": "arm64",
   "artefact": "Native/prebuilt/easyrpg",
-  "built_at": "2026-10-30T08:07:20+00:00",
+  "built_at": "2026-12-12T15:55:51+00:00",
   "component": "easyrpg",
   "flags": {
     "iphoneos_min": "27.0",
@@ -9,10 +9,10 @@
   },
   "outputs": {
     "EasyRPG.xcframework/Info.plist": "3d8d77ba00836f84508208cc22c7170404cd70ceb390c550142c8e928a716de0",
-    "EasyRPG.xcframework/ios-arm64-simulator/EasyRPG.framework/EasyRPG": "a7b65327c1337a2cd10da7f420d147fdd8cd4beba2c5ef90a86030e8a71ce53b",
+    "EasyRPG.xcframework/ios-arm64-simulator/EasyRPG.framework/EasyRPG": "97a92f878ba42cd3e506c740c0b03341771854df786d9871b18cd4ffa0142362",
     "EasyRPG.xcframework/ios-arm64-simulator/EasyRPG.framework/Info.plist": "4445c47865abb8b43954ff477d238687a36ac4e824f2f9f547b5c009b1ef23cb",
     "EasyRPG.xcframework/ios-arm64-simulator/EasyRPG.framework/_CodeSignature/CodeResources": "975e74501cfce15f0614b98a4af5f434e07bad478125f361a0e294cd5ff424e9",
-    "EasyRPG.xcframework/ios-arm64/EasyRPG.framework/EasyRPG": "7cfd02a60d06605766fdfdce9b3114cdca53d9a8459ab1eba917b220eed46bb8",
+    "EasyRPG.xcframework/ios-arm64/EasyRPG.framework/EasyRPG": "def3e54e8e4797f155c84963d7c1a6d84e6a17a32d3405de8aaf23cec4989197",
     "EasyRPG.xcframework/ios-arm64/EasyRPG.framework/Info.plist": "18b28a76ed254377499f410a86dc6b524e1783f0d69457156e28869da5c3780d",
     "EasyRPG.xcframework/ios-arm64/EasyRPG.framework/_CodeSignature/CodeResources": "2c7d2ba5df6cef93476c301f3e13db7ede803ad134b1939d6b8c1a11d9657511"
   },

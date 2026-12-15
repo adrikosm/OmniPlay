@@ -161,7 +161,7 @@ def on_main_menu():
 
 def touches_store(request):
     """Store variables only: persistent data, labels, the console, slots and translation work on the main menu."""
-    if request.get("op") == "list":
+    if request.get("op") in ("list", "search"):
         return request.get("category") == "store"
     return (request.get("target") or {}).get("kind") == "store"
 
@@ -342,21 +342,35 @@ def matches_value(value, q):
     return False
 
 
+_ENGINE_MODULES = (
+    "renpy", "pygame", "pygame_sdl2", "builtins", "__builtin__", "sys", "os", "io",
+    "importlib", "ctypes", "threading", "json", "collections", "functools", "types",
+)
+
+
 def searchable(value):
-    """Containers and the game's own classes (defined in its store), not Ren'Py's displayables and characters."""
+    """Containers and the game's own classes (store or game/python-packages), not Ren'Py's displayables/characters."""
     if isinstance(value, (list, tuple, dict)):
         return True
+    if isinstance(value, (type, types.ModuleType, types.FunctionType, types.BuiltinFunctionType, types.MethodType)):
+        return False
+    if not isinstance(getattr(value, "__dict__", None), dict):
+        return False
     module = getattr(type(value), "__module__", "") or ""
-    return module == "store" or module.startswith("store.")
+    if module == "store" or module.startswith("store."):
+        return True
+    root_mod = module.split(".", 1)[0]
+    return bool(root_mod) and root_mod not in _ENGINE_MODULES
 
 
 def deep_search(category, query, names, values, fresh=True):
     """
-    Every value whose own name contains the query (names first, shallowest first) or whose value matches it, reached
-    from the store's variables (or persistent's fields) through lists, dicts and the game's objects. A later page reuses the first
-    page's result, so the list does not shift while the player pages through it.
+    Breadth-first search over store variables, persistent fields, or labels: every value whose own name contains the
+    query (names first, shallowest first) or whose leaf value matches it. BFS guarantees shallow variables like
+    player.bank.money are always discovered before deep object graphs consume the time budget.
     """
     global _search
+    import collections
     import time
     import renpy
 
@@ -366,9 +380,34 @@ def deep_search(category, query, names, values, fresh=True):
     q = query.strip().lower()
     named, valued, seen = [], [], set()
     deadline = time.time() + SEARCH_SECONDS
+    queue = collections.deque()
 
-    def visit(target, label, name, value, depth, locked, persistent):
-        # A dotted query ("game.experience") matches the whole path; otherwise a value's own name.
+    if category == "store":
+        for store in sorted(store_names(), key=lambda n: (n != "store", n)):
+            d = store_dict(store)
+            prefix = "" if store == "store" else store[len("store."):] + "."
+            for name in game_variables(store, d):
+                queue.append(({"kind": "store", "store": store, "path": [name]}, prefix + name, name, d[name], 0, False, False))
+    elif category == "persistent":
+        fields = vars(renpy.game.persistent)
+        for name in persistent_fields():
+            queue.append(({"kind": "persistent", "path": [name]}, name, name, fields[name], 0, False, True))
+    elif category == "labels":
+        if names:
+            for name in sorted(n for n in renpy.exports.get_all_labels() if isinstance(n, STRINGS) and not n.startswith("_")):
+                if q in name.lower():
+                    named.append({"target": {"kind": "label", "name": name}, "name": name, "value": True, "editable": False})
+        _search = (key, named)
+        return _search[1]
+    else:
+        raise ValueError("category not available here: %s" % (category,))
+
+    visited = 0
+    while queue:
+        visited += 1
+        if visited % 128 == 0 and time.time() > deadline:
+            break
+        target, label, name, value, depth, locked, persistent = queue.popleft()
         if names and (q in name.lower() or ("." in q and q in label.lower())):
             out = entry(target, label, value, persistent)
             if locked:
@@ -379,27 +418,15 @@ def deep_search(category, query, names, values, fresh=True):
             if locked:
                 out["editable"] = False
             valued.append(out)
-        if depth >= SEARCH_DEPTH or leaf(value) or id(value) in seen or not searchable(value) or time.time() > deadline:
-            return
+        if depth >= SEARCH_DEPTH or leaf(value) or id(value) in seen or not searchable(value):
+            continue
         seen.add(id(value))
+        is_tup = isinstance(value, tuple)
         for k, v in members(value):
-            visit(dict(target, path=target["path"] + [k]), label + "." + k, k, v, depth + 1, isinstance(value, tuple), persistent)
+            queue.append((dict(target, path=target["path"] + [k]), label + "." + k, k, v, depth + 1, locked or is_tup, persistent))
 
-    if category == "store":
-        for store in sorted(store_names(), key=lambda n: (n != "store", n)):
-            d = store_dict(store)
-            prefix = "" if store == "store" else store[len("store."):] + "."
-            for name in game_variables(store, d):
-                visit({"kind": "store", "store": store, "path": [name]}, prefix + name, name, d[name], 0, False, False)
-    elif category == "persistent":
-        fields = vars(renpy.game.persistent)
-        for name in persistent_fields():
-            visit({"kind": "persistent", "path": [name]}, name, name, fields[name], 0, False, True)
-    else:
-        raise ValueError("category not available here: %s" % (category,))
-    # Shallow first (game.experience before game.level.nodes.1...experience); sorted() keeps walk order within a depth.
-    depth = lambda e: len(e["target"]["path"])  # noqa: E731
-    _search = (key, sorted(named, key=depth) + sorted(valued, key=depth))
+    # Shallow first (BFS already yields in depth order); keep name matches ahead of value matches.
+    _search = (key, named + valued)
     return _search[1]
 
 

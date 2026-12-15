@@ -78,7 +78,7 @@ struct SaveTransfer: Sendable {
             entries: SaveExportManifest.entries(for: SaveLocation(savesRoot: staging))
         )
         try ArchiveWriter().zip(directory: staging, to: destination, extras: [(SaveExportManifest.fileName, encoder.encode(manifest))])
-        OPLog.log(.save, .info, "exported saves of \(target.title) → \(destination.lastPathComponent)")
+        OPLog.log(.save, .info, "exported saves of \(target.id) → \(destination.lastPathComponent)")
         return destination
     }
 
@@ -222,7 +222,7 @@ struct SaveTransfer: Sendable {
                 try data.write(to: staging.url(for: destination), options: .atomic)
             }
         }
-        OPLog.log(.save, .info, "imported \(plan.count + writes.count) save files into \(target.title)")
+        OPLog.log(.save, .info, "imported \(plan.count + writes.count) save files into \(target.id)")
         return .installed(slots: plan.count - dataCount + desktop.slots, persistent: dataCount + desktop.persistent)
     }
 
@@ -262,10 +262,10 @@ struct SaveTransfer: Sendable {
                 manifestTitleHash: manifest?.titleHash
             )
             if !v.isAcceptable {
-                refused.append("\(name): \(v.warnings.first ?? "unrecognised")"); continue
+                refused.append("\(name): \(v.warnings.first ?? "unrecognized")"); continue
             }
             if !v.matchesFamily {
-                warnings.append("\(name) is a \(v.format.rawValue) save; this game uses \(target.family.rawValue).")
+                warnings.append("\(name) is a \(v.format.displayName) save; this game uses \(target.family.rawValue).")
             }
             if case let .foreign(hash) = v.titleMatch {
                 warnings.append("\(name) was exported from a different game (\(hash.prefix(12))). Loading it here can misbehave.")

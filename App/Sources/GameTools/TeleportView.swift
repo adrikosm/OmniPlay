@@ -102,6 +102,7 @@ struct TeleportView: View {
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
+        .keyboardDoneToolbar()
         .canvas()
         .navigationTitle("Teleport")
         .navigationBarTitleDisplayMode(.inline)
@@ -131,6 +132,7 @@ struct TeleportView: View {
                 }
             }
             .buttonStyle(.row)
+            .accessibilityValue(open ? "Expanded" : "Collapsed")
             if open {
                 HStack(spacing: Theme.s2) {
                     coordinate("X", text: $x)

@@ -97,10 +97,16 @@ struct SaveSlotDetails: View {
     let onDelete: (() -> Void)?
     @State private var validation: SaveValidation?
 
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
     var body: some View {
+        let compact = horizontalSizeClass == .compact
         VStack(alignment: .leading, spacing: 18) {
-            HStack(alignment: .top, spacing: 18) {
-                SaveThumbnail(data: preview?.thumbnail, width: 200, height: 126)
+            let layout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.s4)) : AnyLayout(HStackLayout(alignment: .top, spacing: 18))
+            layout {
+                if !compact {
+                    SaveThumbnail(data: preview?.thumbnail, width: 200, height: 126)
+                }
                 VStack(alignment: .leading, spacing: Theme.s2) {
                     HStack(alignment: .firstTextBaseline) {
                         Text(preview?.title ?? slot.displayName).font(.title2.weight(.bold)).tracking(-0.5)
@@ -108,6 +114,9 @@ struct SaveSlotDetails: View {
                         Spacer(minLength: Theme.s2)
                         Button(action: close) { Image(systemName: "xmark").font(.system(size: 13, weight: .bold)) }
                             .buttonStyle(.round(32)).frame(width: 44, height: 44).accessibilityLabel("Close")
+                    }
+                    if compact {
+                        SaveThumbnail(data: preview?.thumbnail, width: 200, height: 126)
                     }
                     if let party = preview?.characters, !party.isEmpty {
                         Text(party.joined(separator: ", ")).font(.subheadline).foregroundStyle(Theme.textSecondary).lineLimit(2)
@@ -120,7 +129,7 @@ struct SaveSlotDetails: View {
                             fact("Played", playtime)
                         }
                         if let validation {
-                            fact("Format", validation.format.rawValue)
+                            fact("Format", validation.format.displayName)
                             fact(
                                 "Fits",
                                 validation.matchesFamily ? "This game" : "Another engine's save",
@@ -137,23 +146,28 @@ struct SaveSlotDetails: View {
             if let warnings = validation?.warnings, !warnings.isEmpty {
                 Text(warnings.joined(separator: "\n")).font(.footnote).foregroundStyle(Theme.danger)
             }
-            HStack(spacing: 10) {
-                if let onEdit {
-                    Button("Edit", action: onEdit).buttonStyle(.secondary).frame(maxWidth: .infinity)
-                }
-                if let onDuplicate {
-                    Button("Duplicate", action: onDuplicate).buttonStyle(.secondary).frame(maxWidth: .infinity)
-                }
-                if let onDelete {
-                    Button("Delete", role: .destructive, action: onDelete).buttonStyle(.destructive).frame(maxWidth: .infinity)
-                }
-                ShareLink(item: slot.url) { Text("Export") }.buttonStyle(.primary).frame(maxWidth: .infinity)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { actionButtons }
+                VStack(spacing: Theme.s2) { actionButtons }
             }
         }
         .task {
             let (url, family) = (slot.url, family)
             validation = await Task.detached { SaveValidator.validate(file: url, family: family) }.value
         }
+    }
+
+    @ViewBuilder private var actionButtons: some View {
+        if let onEdit {
+            Button("Edit", action: onEdit).buttonStyle(.secondary).frame(maxWidth: .infinity)
+        }
+        if let onDuplicate {
+            Button("Duplicate", action: onDuplicate).buttonStyle(.secondary).frame(maxWidth: .infinity)
+        }
+        if let onDelete {
+            Button("Delete", role: .destructive, action: onDelete).buttonStyle(.destructive).frame(maxWidth: .infinity)
+        }
+        ShareLink(item: slot.url) { Text("Export") }.buttonStyle(.primary).frame(maxWidth: .infinity)
     }
 
     private func fact(_ label: String, _ value: String, mono: Bool = false, failed: Bool = false) -> some View {

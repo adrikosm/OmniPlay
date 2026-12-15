@@ -24,9 +24,8 @@
 				<string>com.rarlab.rar-archive</string>
 				<string>com.microsoft.windows-executable</string>
 				<string>org.godotengine.pck</string>
-				<string>com.adobe.shockwave-flash</string>
+				<string>com.adobe.flash</string>
 				<string>app.omniplay.jgp</string>
-				<string>org.love2d.love</string>
 				<string>public.folder</string>
 			</array>
 		</dict>
@@ -57,8 +56,6 @@
 	<true/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
-		<key>NSAllowsArbitraryLoadsInWebContent</key>
-		<true/>
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
@@ -170,14 +167,18 @@
 				<string>public.data</string>
 			</array>
 			<key>UTTypeDescription</key>
-			<string>Flash movie</string>
+			<string>Adobe Flash movie</string>
 			<key>UTTypeIdentifier</key>
-			<string>com.adobe.shockwave-flash</string>
+			<string>com.adobe.flash</string>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>
 				<array>
 					<string>swf</string>
+				</array>
+				<key>public.mime-type</key>
+				<array>
+					<string>application/x-shockwave-flash</string>
 				</array>
 			</dict>
 		</dict>
@@ -196,24 +197,6 @@
 				<key>public.filename-extension</key>
 				<array>
 					<string>jgp</string>
-				</array>
-			</dict>
-		</dict>
-		<dict>
-			<key>UTTypeConformsTo</key>
-			<array>
-				<string>public.data</string>
-				<string>public.archive</string>
-			</array>
-			<key>UTTypeDescription</key>
-			<string>LÖVE game</string>
-			<key>UTTypeIdentifier</key>
-			<string>org.love2d.love</string>
-			<key>UTTypeTagSpecification</key>
-			<dict>
-				<key>public.filename-extension</key>
-				<array>
-					<string>love</string>
 				</array>
 			</dict>
 		</dict>

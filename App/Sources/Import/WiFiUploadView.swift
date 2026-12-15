@@ -11,6 +11,8 @@ struct WiFiUploadView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var server: UploadServer?
+    @State private var runTask: Task<Void, Never>?
+    @State private var started = false
     @State private var address: String?
     @State private var connected = false
     @State private var expected: Int64?
@@ -42,16 +44,13 @@ struct WiFiUploadView: View {
         .scrollBounceBehavior(.basedOnSize)
         .background(CanvasBackground())
         .preferredColorScheme(.dark)
-        .task { await run() }
         .onDisappear {
-            UIApplication.shared.isIdleTimerDisabled = false
-            Task { await server?.stop() }
+            stopServer()
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active {
-                UIApplication.shared.isIdleTimerDisabled = false
-                Task { await server?.stop() }
-                stopped = "Stopped because OmniPlay left the foreground. Close this screen and open it again to restart."
+            if phase == .background, started {
+                stopServer()
+                stopped = "Stopped because OmniPlay moved to the background. Tap Start server to open a new address."
             }
         }
     }
@@ -80,12 +79,23 @@ struct WiFiUploadView: View {
                 }
                 .padding(.top, Theme.s3)
                 .rise(3)
-            } else if failure == nil, stopped == nil {
+            } else if started, failure == nil, stopped == nil {
                 HStack(spacing: Theme.s2) {
                     ProgressView().controlSize(.small)
                     Text("Starting…").font(.subheadline).foregroundStyle(Theme.textSecondary)
                 }
                 .frame(minHeight: 90)
+            } else {
+                VStack(alignment: .leading, spacing: Theme.s3) {
+                    Text("Starts a temporary local web page on this iPhone so a computer on your trusted Wi-Fi can send a game folder.")
+                        .font(.subheadline).foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button { startServer() } label: {
+                        Label("Start server", systemImage: "wifi")
+                    }
+                    .buttonStyle(.primary)
+                }
+                .padding(.top, Theme.s1)
             }
             if let message = failure ?? stopped {
                 Text(message).font(.footnote).foregroundStyle(failure != nil ? Theme.danger : Theme.textSecondary)
@@ -153,7 +163,7 @@ struct WiFiUploadView: View {
                 }
             }
             .frame(height: 4)
-            .animation(Theme.wipe, value: receivedBytes)
+            .animation(Theme.quick, value: receivedBytes)
             Text(expected.map { "\(Self.megabytes(receivedBytes)) of \(Self.megabytes($0))" }
                 ?? "\(Self.megabytes(receivedBytes)), \(receivedFiles) files")
                 .font(Theme.mono).foregroundStyle(Theme.textSecondary).monospacedDigit()
@@ -166,6 +176,29 @@ struct WiFiUploadView: View {
 
     private static func megabytes(_ bytes: Int64) -> String {
         bytes.formatted(.byteCount(style: .file))
+    }
+
+    private func startServer() {
+        stopServer()
+        started = true
+        failure = nil
+        stopped = nil
+        address = nil
+        connected = false
+        runTask = Task { await run() }
+    }
+
+    private func stopServer() {
+        started = false
+        runTask?.cancel()
+        runTask = nil
+        UIApplication.shared.isIdleTimerDisabled = false
+        let active = server
+        server = nil
+        address = nil
+        if let active {
+            Task { await active.stop() }
+        }
     }
 
     private func run() async {

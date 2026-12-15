@@ -55,13 +55,16 @@ public extension SaveVault {
         snapshot dir: URL,
         into location: SaveLocation,
         identityHash: String,
-        mode: RestoreMode
+        mode: RestoreMode,
+        takeBackup: Bool = true
     ) async throws -> SaveSnapshot {
         let fm = FileManager.default
         guard fm.fileExists(atPath: dir.appending(path: "manifest.json").path(percentEncoded: false)) else { throw RestoreError.noManifest }
-        _ = try validatedSnapshot(at: dir)
+        let validated = try validatedSnapshot(at: dir)
         try location.ensure()
-        let backup = try await snapshot(location: location, identityHash: identityHash, reason: .beforeEdit)
+        let backup = takeBackup
+            ? try await snapshot(location: location, identityHash: identityHash, reason: .beforeEdit)
+            : validated
         let staging = location.root.appending(path: ".restoring-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? fm.removeItem(at: staging) }
         let source: URL = switch mode {

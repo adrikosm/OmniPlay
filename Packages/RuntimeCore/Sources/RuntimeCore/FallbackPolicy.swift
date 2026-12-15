@@ -33,12 +33,13 @@ public enum FallbackPolicy {
     public static func decide(
         failure: FailureCategory,
         elapsed: Duration,
+        introReached: Bool = false,
         resolution: RuntimeResolution,
         alreadyTried: Bool,
         available: (RuntimeIdentifier) -> Bool,
         slotFree: (SessionSlot) -> Bool
     ) -> RuntimeCandidate? {
-        guard failure.mayFallBack, elapsed <= bootWindow, !alreadyTried, !resolution.manualOverride,
+        guard failure.mayFallBack, (!introReached || elapsed <= bootWindow), !alreadyTried, !resolution.manualOverride,
               let selected = resolution.selectedRuntime else { return nil }
         return resolution.fallbacks.first { candidate in
             candidate.runtime != selected && sameFamily(candidate.runtime, selected)

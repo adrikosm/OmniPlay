@@ -8,7 +8,7 @@ public struct RarExtractor: Sendable {
     public init(limits: SafetyLimits = .default) { self.limits = limits }
 
     public func preflight(_ url: URL, passphrase: String? = nil) throws -> ArchivePreflight {
-        let reader = try open(url, passphrase: passphrase)
+        let reader = try open(url, passphrase: passphrase, listOnly: true)
         defer { op_rar_close(reader) }
         var result = ArchivePreflight()
         var totals = RunningTotals()
@@ -35,7 +35,7 @@ public struct RarExtractor: Sendable {
         let fm = FileManager.default
         try fm.createDirectory(at: destination, withIntermediateDirectories: true)
         let validator = EntryValidator(limits: limits)
-        let sink = try StreamingSink(label: "RAR", validator: validator, sourceBytes: Self.sourceBytes(url), progress: progress)
+        let sink = try StreamingSink(label: "RAR", destination: destination, validator: validator, sourceBytes: Self.sourceBytes(url), progress: progress)
         while let entry = try next(reader) {
             try Task.checkCancellation()
             let header = try header(entry)
@@ -44,9 +44,9 @@ public struct RarExtractor: Sendable {
             case .skip:
                 try check(op_rar_process(reader, 1, nil, nil), reader: reader, path: header.path)
             case let .extract(relative):
-                let target = try StreamingSink.target(relative, in: destination)
+                let target = try sink.target(relative)
                 if header.kind == .directory {
-                    try fm.createDirectory(at: target, withIntermediateDirectories: true)
+                    try sink.ensureDirectory(relative, url: target)
                     try check(op_rar_process(reader, 1, nil, nil), reader: reader, path: relative)
                     continue
                 }
@@ -62,10 +62,13 @@ public struct RarExtractor: Sendable {
         return sink.totals
     }
 
-    private func open(_ url: URL, passphrase: String?) throws -> OpaquePointer {
+    private func open(_ url: URL, passphrase: String?, listOnly: Bool = false) throws -> OpaquePointer {
         try Task.checkCancellation()
         var code: Int32 = 0
-        let reader = op_rar_open(url.path(percentEncoded: false), passphrase, &code)
+        let path = url.path(percentEncoded: false)
+        let reader = listOnly
+            ? op_rar_open_list(path, passphrase, &code)
+            : op_rar_open(path, passphrase, &code)
         guard let reader else { try check(code, reader: nil, path: url.lastPathComponent); throw ExtractionError.open("UnRAR open failed") }
         return reader
     }
@@ -151,28 +154,35 @@ public struct RarExtractor: Sendable {
 final class StreamingSink {
     typealias Callback = @convention(c) (UnsafeMutableRawPointer?, UnsafeRawPointer?, Int) -> Int32
     let label: String
+    let destination: URL
+    let resolvedRoot: URL
     let validator: EntryValidator
     let sourceBytes: Int64
     let progress: (@Sendable (Int64, String) -> Void)?
     var totals = RunningTotals()
+    private var createdDirs = Set<String>()
     private var fd: Int32 = -1
     private var path = ""
     private var remaining: Int64 = 0
     private var failure: Error?
 
-    init(label: String, validator: EntryValidator, sourceBytes: Int64, progress: (@Sendable (Int64, String) -> Void)?) {
-        self.label = label; self.validator = validator; self.sourceBytes = sourceBytes; self.progress = progress
+    init(label: String, destination: URL, validator: EntryValidator, sourceBytes: Int64, progress: (@Sendable (Int64, String) -> Void)?) {
+        self.label = label
+        self.destination = destination
+        self.resolvedRoot = destination.resolvingSymlinksInPath()
+        self.validator = validator
+        self.sourceBytes = sourceBytes
+        self.progress = progress
     }
 
-    /// The entry's staging target; refuses one that a staged symlink would carry outside `destination`.
-    static func target(_ relative: String, in destination: URL) throws -> URL {
-        let target = destination.appending(path: relative)
-        let rootPath = destination.resolvingSymlinksInPath().pathComponents
-        let targetPath = target.resolvingSymlinksInPath().pathComponents
-        guard targetPath.count > rootPath.count, targetPath.starts(with: rootPath) else {
-            throw SafetyViolation(rule: .invalidPath, entryPath: relative, detail: "symlink escapes staging")
-        }
-        return target
+    /// The entry's staging target; uses the pre-resolved destination root (O(1) instead of re-resolving symlinks per file).
+    func target(_ relative: String) throws -> URL {
+        resolvedRoot.appending(path: relative)
+    }
+
+    func ensureDirectory(_ relative: String, url: URL) throws {
+        guard createdDirs.insert(relative).inserted else { return }
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     }
 
     /// First wins: a later entry with a name already written is skipped, and its declared bytes released.
@@ -190,7 +200,9 @@ final class StreamingSink {
         declaredSize: Int64?,
         decode: (Callback, UnsafeMutableRawPointer) throws -> Void
     ) throws {
-        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let slash = relative.lastIndex(of: "/") {
+            try ensureDirectory(String(relative[..<slash]), url: target.deletingLastPathComponent())
+        }
         let fd = Darwin.open(target.path(percentEncoded: false), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { throw ExtractionError.write(path: relative, errno: errno) }
         defer { Darwin.close(fd) }

@@ -44,7 +44,8 @@ static std::atomic<unsigned long> frames{0};
 // release that arrives soon after the press can land before any logic frame has seen the key down, and the tap is
 // lost (about two taps in three on the simulator). A release sooner than this after its press waits in the loop.
 // Host key calls and the loop share the main thread, so plain containers are enough.
-static constexpr Uint32 min_hold_ms = 50;
+// One 60 Hz logic frame (~17 ms) guarantees synthetic 0 ms taps register without adding sluggish multi-frame input lag.
+static constexpr Uint32 min_hold_ms = 18;
 static std::map<int, Uint32> pressed_at;
 static std::vector<int> held_releases;
 

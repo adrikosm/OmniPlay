@@ -34,6 +34,7 @@
   document.addEventListener("omniplay:storage-load-failed", () => {
     post("omniplay.save", { op: "seedFailed", kind: "ls", key: "" })?.catch(() => {});
   });
+  document.addEventListener("omniplay:quit", () => post("omniplay.quit", {}));
   // RPG Maker says so when its scene loop starts; any other page has drawn once it has loaded. Once per page.
   let booted = false;
   const bootedOnce = () => { if (!booted) { booted = true; api.booted(); } };

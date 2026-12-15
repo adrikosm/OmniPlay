@@ -45,6 +45,7 @@
         var configuration: RuntimeConfiguration?
         var session: RGSSSessionConfig?
         weak var host: (any RuntimeHost)?
+        weak var engineWindow: UIWindow?
         var watchdog: NativeWatchdog?
         var terminated = false
         var exitStatus: Int32?
@@ -164,6 +165,7 @@
             case .any: "Portrait LandscapeLeft LandscapeRight"
             }
             setenv("SDL_IOS_ORIENTATIONS", orientations, 1)
+            setenv("SDL_IOS_HIDE_HOME_INDICATOR", "2", 1)
             try RGSSEngineProcess.boot(session: configuration.sessionID) { [weak self] status in
                 self?.engineExited(status: status)
             }
@@ -177,7 +179,9 @@
             while ContinuousClock.now < deadline {
                 if let raw = mkxp_getSDLUIKitWindow() {
                     let window = Unmanaged<UIWindow>.fromOpaque(raw).takeUnretainedValue()
+                    engineWindow = window
                     host.adoptEngineWindow(window)
+                    applyGeometry(host)
                     adopted = true
                     startWatchdog()
                     host.runtimeDidEmit(.gradeReached(.intro))
@@ -218,11 +222,11 @@
             var width: Int32 = 0, height: Int32 = 0
             guard mkxp_getSnapshotSize(&width, &height), width > 0, height > 0 else { return nil }
             let count = Int(width) * Int(height) * 4
-            var pixels = [UInt8](repeating: 0, count: count)
-            let copied = pixels.withUnsafeMutableBufferPointer {
-                mkxp_copySnapshotRGBA($0.baseAddress, Int32(count), &width, &height)
+            var data = Data(count: count)
+            let copied = data.withUnsafeMutableBytes { buf in
+                mkxp_copySnapshotRGBA(buf.baseAddress?.assumingMemoryBound(to: UInt8.self), Int32(count), &width, &height)
             }
-            guard copied, let provider = CGDataProvider(data: Data(pixels) as CFData) else { return nil }
+            guard copied, let provider = CGDataProvider(data: data as CFData) else { return nil }
             return CGImage(
                 width: Int(width),
                 height: Int(height),
@@ -285,8 +289,10 @@
             watchdog?.stop()
             watchdog = nil
             host?.hideFrozenFrame()
-            mkxp_requestResume()
-            mkxp_requestTerminate()
+            if !terminated, mkxp_isEngineTerminated() == 0 {
+                mkxp_requestResume()
+                mkxp_requestTerminate()
+            }
             // Against the clock, like the window wait: the engine still owns the main thread, so counting
             // sleeps would not give the eight seconds it looks like. Eight sits under the coordinator's own
             // ten-second cap, which is what actually releases the adapter if this never returns.
@@ -295,7 +301,7 @@
                 try? await Task.sleep(for: .milliseconds(50))
             }
             let hung = mkxp_isEngineHung() != 0 || (mkxp_isEngineTerminated() == 0 && !terminated)
-            host?.releaseEngineWindow()
+            host?.releaseEngineWindow(engineWindow)
             OPLog.log(
                 .ruby,
                 hung ? .error : .info,

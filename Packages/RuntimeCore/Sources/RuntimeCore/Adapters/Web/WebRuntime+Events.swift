@@ -58,6 +58,7 @@
                         guard !Task.isCancelled, !stopping, !backgrounded else { return }
                         if restarted != port {
                             port = restarted
+                            host?.runtimeDidEmit(.profileHint(key: "loopbackPort", value: String(port)))
                             resumeOnBoot = hasTypedState && resumeSnapshot != nil
                             OPLog.log(
                                 .web,
@@ -123,12 +124,13 @@
                     resumeOnBoot = false
                     resume(from: resumeSnapshot)
                 }
+            case .quit:
+                OPLog.log(.web, .info, "web game requested quit", session: configuration?.sessionID)
+                host?.runtimeDidEmit(.ended(status: 0))
             case let .console(level, message):
                 host?.runtimeDidEmit(.log(.javascript, "[\(level)] \(message)"))
                 if let consoleSink {
-                    let stamp = Date.now
-                        .formatted(.iso8601.year().month().day().timeZone(separator: .omitted).time(includingFractionalSeconds: true))
-                    Task { await consoleSink.append("\(stamp)\t\(level)\t\(message)") }
+                    consoleSink.append("\(OPLog.isoTimestamp())\t\(level)\t\(OPLog.redact(message))")
                 }
             case let .navigationFailed(detail):
                 onFailure?("The game page failed to load: \(detail)")
@@ -190,8 +192,8 @@
             }
         }
 
-        /// Seconds between crash-resume snapshots, in watchdog ticks of two seconds.
-        static let snapshotTicks = 6
+        /// Seconds between crash-resume snapshots, in watchdog ticks of two seconds (60 s).
+        static let snapshotTicks = 30
 
         /// Keeps the newest snapshot the page offers; it offers none while anything is going on, and the last one
         /// stays. Not while paused or in the background, where the page is stopped.
@@ -281,7 +283,7 @@
         public var stateCapabilities: StateCapabilities {
             switch configuration?.descriptor.engine {
             case .rpgMakerMV, .rpgMakerMZ: .rpgMaker
-            case .html5: [.store, .live]
+            case .html5: [.store, .live, .nested]
             default: []
             }
         }

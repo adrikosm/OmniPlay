@@ -13,6 +13,7 @@ struct DiagnosticsView: View {
     let game: GameRecord
     let snapshot: DetectionSnapshot?
     @State private var data = Loaded()
+    @State private var loaded = false
     @State private var bundleURL: URL?
     @State private var copied = false
     @State private var retriedMedia = false
@@ -29,6 +30,7 @@ struct DiagnosticsView: View {
         var memory: MemorySummary?
         var consoleErrors: [String] = []
         var newestSession: URL?
+        var sessionLogFiles: [URL] = []
         /// Sessions whose log folder holds a crash report: OmniPlay's own `crash.txt` or MetricKit's.
         var crashReports: Set<UUID> = []
         /// The newest `crash.txt` among those sessions, with the cause it names.
@@ -106,9 +108,9 @@ struct DiagnosticsView: View {
                     VStack(spacing: Theme.s2) {
                         MemoryBars(bars: m.bars, peak: m.peak)
                         HStack {
-                            Text("\(Int(m.seconds.rounded())) s").font(Theme.mono).foregroundStyle(Theme.textTertiary)
+                            Text("\(Int(m.seconds.rounded())) s").font(Theme.mono).monospacedDigit().foregroundStyle(Theme.textTertiary)
                             Spacer()
-                            Text("Peak \(Self.mib(Int64(m.peak)))").font(.footnote).foregroundStyle(Theme.textSecondary)
+                            Text("Peak \(Self.mib(Int64(m.peak)))").font(.footnote.monospacedDigit()).foregroundStyle(Theme.textSecondary)
                         }
                     }
                     .padding(Theme.s4)
@@ -116,25 +118,34 @@ struct DiagnosticsView: View {
                     .accessibilityLabel(
                         "Memory: start \(Self.mib(Int64(m.first))), peak \(Self.mib(Int64(m.peak))), end \(Self.mib(Int64(m.last)))"
                     )
-                } else {
+                } else if loaded {
                     ListRow(title: "No memory samples yet", dimmed: true)
                 }
             }
             GlassSection("Sessions") {
-                if data.sessions.isEmpty {
+                if loaded, data.sessions.isEmpty {
                     ListRow(title: "No sessions yet", dimmed: true)
                 }
                 ForEach(data.sessions.prefix(6)) { s in
-                    ListRow(
-                        title: s.startedAt.dayAndTime,
-                        subtitle: s.peakFootprint.map { "Peak \(Self.mib($0))" }
-                            .map { data.crashReports.contains(s.id) ? $0 + " · crash report" : $0 }
-                    ) {
-                        Text(s.endingLabel)
-                            .font(.footnote).foregroundStyle(s.crashed ? Theme.danger : Theme.textSecondary)
-                            .multilineTextAlignment(.trailing)
-                            .fixedSize(horizontal: false, vertical: true)
+                    let folder = model.paths.logs(game: game.id, session: s.id)
+                    NavigationLink {
+                        LogTailView(url: folder.appending(path: "host.log"), gameDirectory: model.paths.game(game.id))
+                    } label: {
+                        ListRow(
+                            title: s.startedAt.dayAndTime,
+                            subtitle: s.peakFootprint.map { "Peak \(Self.mib($0))" }
+                                .map { data.crashReports.contains(s.id) ? $0 + ", crash report" : $0 }
+                        ) {
+                            HStack(spacing: Theme.s2) {
+                                Text(s.endingLabel)
+                                    .font(.footnote.monospacedDigit()).foregroundStyle(s.crashed ? Theme.danger : Theme.textSecondary)
+                                    .multilineTextAlignment(.trailing)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Chevron()
+                            }
+                        }
                     }
+                    .buttonStyle(.row)
                 }
             }
         }
@@ -183,11 +194,17 @@ struct DiagnosticsView: View {
                 .buttonStyle(.row)
             }
             if let reason = data.termination["reason"] ?? data.termination.values.first {
-                ListRow(title: "Web view ended", subtitle: reason)
+                let extra = [
+                    data.termination["hostFootprintBytes"].flatMap(Int64.init).map { "Host \(Self.mib($0))" },
+                    data.termination["thermalState"].map { "Thermal \($0)" },
+                ].compactMap(\.self).joined(separator: ", ")
+                ListRow(title: "Web view ended", subtitle: extra.isEmpty ? reason : "\(reason) (\(extra))")
             }
-            if let newest = data.newestSession {
-                NavigationLink { LogTailView(url: newest.appending(path: "host.log")) } label: {
-                    ListRow(title: "Newest session log") { Chevron() }
+            ForEach(data.sessionLogFiles, id: \.self) { file in
+                NavigationLink {
+                    LogTailView(url: file, gameDirectory: model.paths.game(game.id))
+                } label: {
+                    ListRow(title: file.lastPathComponent) { Chevron() }
                 }
                 .buttonStyle(.row)
             }
@@ -202,7 +219,7 @@ struct DiagnosticsView: View {
                 ShareLink(item: bundleURL) { Label("Share session bundle", systemImage: "square.and.arrow.up") }
             } else if let newest = data.newestSession {
                 Button("Export session bundle", systemImage: "archivebox") {
-                    Task { bundleURL = try? await SessionBundle.export(sessionDirectory: newest) }
+                    Task { bundleURL = try? await SessionBundle.export(sessionDirectory: newest, gameDirectory: model.paths.game(game.id)) }
                 }
             }
             Button(copied ? "Copied" : "Copy summary", systemImage: copied ? "checkmark" : "doc.on.doc") {
@@ -275,6 +292,16 @@ struct DiagnosticsView: View {
                 }
             guard let newest = dirs.first else { return out }
             out.newestSession = newest
+            let allFiles = (try? FileManager.default.contentsOfDirectory(at: newest, includingPropertiesForKeys: nil)) ?? []
+            let order = ["host.log", "python.log", "godot.log", "engine.log", "easyrpg.log", "scummvm.log", "web-console.log"]
+            out.sessionLogFiles = allFiles.filter {
+                let n = $0.lastPathComponent
+                return n.hasSuffix(".log") || n.hasPrefix("metrickit-")
+            }.sorted { a, b in
+                let ia = order.firstIndex(of: a.lastPathComponent) ?? Int.max
+                let ib = order.firstIndex(of: b.lastPathComponent) ?? Int.max
+                return ia != ib ? ia < ib : a.lastPathComponent < b.lastPathComponent
+            }
             if let data = try? Data(contentsOf: newest.appending(path: "termination.json")),
                let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 out.termination = dict.mapValues { "\($0)" }
@@ -284,6 +311,7 @@ struct DiagnosticsView: View {
                 .suffix(20).map(\.self)
             return out
         }.value
+        loaded = true
     }
 
     /// Streams the JSON lines; the newest 10 000 samples are all the recorder keeps anyway.
@@ -332,7 +360,10 @@ private struct MemoryBars: View {
                     .frame(maxWidth: 14)
                     .frame(height: max(4, 58 * CGFloat(value) / CGFloat(max(peak, 1))))
                     .scaleEffect(y: grown || reduceMotion ? 1 : 0.02, anchor: .bottom)
-                    .animation(Theme.motion(Theme.wipe, reduce: reduceMotion).delay(0.2 + 0.04 * Double(index)), value: grown)
+                    .animation(
+                        reduceMotion ? nil : Theme.motion(Theme.wipe, reduce: reduceMotion).delay(0.2 + 0.04 * Double(index)),
+                        value: grown
+                    )
             }
         }
         .frame(height: 58, alignment: .bottom)

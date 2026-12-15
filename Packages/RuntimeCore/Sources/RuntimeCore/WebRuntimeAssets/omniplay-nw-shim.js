@@ -83,10 +83,25 @@
     const readdirSync = (p, options) => {
       const xhr = request(String(p).replace(/\/*$/, ""), "GET", "?omniplay=list");
       if (xhr.status !== 200) throw enoent(p);
-      const names = JSON.parse(xhr.responseText);
-      if (!(options && options.withFileTypes)) return names;
+      const raw = JSON.parse(xhr.responseText);
+      const wantTypes = !!(options && options.withFileTypes);
+      if (!wantTypes) {
+        return raw.map((item) => (typeof item === "string" ? item : item.name));
+      }
       const base = String(p).replace(/\/*$/, "") + "/";
-      return names.map((name) => Object.assign(statSync(base + name), { name }));
+      return raw.map((item) => {
+        if (typeof item === "string") return Object.assign(statSync(base + item), { name: item });
+        const file = !item.isDir;
+        return {
+          name: item.name,
+          isFile: () => file,
+          isDirectory: () => !!item.isDir,
+          isSymbolicLink: () => false,
+          size: Number(item.size) || 0,
+          mtime: new Date(0),
+          mtimeMs: 0,
+        };
+      });
     };
     const readOnly = (p) => Object.assign(new Error("EROFS: read-only file system, '" + p + "'"), { code: "EROFS" });
     // Files under USER: one web storage entry each, text as it is and bytes as base64 behind a marker. Folders exist
@@ -207,10 +222,11 @@
   const lenient = (base) => new Proxy(base, {
     get: (t, k) => (k in t ? t[k] : typeof k === "string" && k !== "then" && k !== "toJSON" ? () => undefined : undefined),
   });
-  const nwWindow = lenient({ width: window.innerWidth, height: window.innerHeight, x: 0, y: 0, menu: null, title: document.title });
+  const signalQuit = () => { try { document.dispatchEvent(new Event("omniplay:quit")); } catch (_) {} };
+  const nwWindow = lenient({ width: window.innerWidth, height: window.innerHeight, x: 0, y: 0, menu: null, title: document.title, close: signalQuit });
   const gui = lenient({
     Window: lenient({ get: () => nwWindow }),
-    App: lenient({ argv: [], manifest: {}, quit: () => {} }),
+    App: lenient({ argv: [], manifest: {}, quit: signalQuit, closeAllWindows: signalQuit }),
     Menu: function () { return lenient({ items: [] }); },
     MenuItem: function () { return lenient({}); },
     Shell: lenient({}),

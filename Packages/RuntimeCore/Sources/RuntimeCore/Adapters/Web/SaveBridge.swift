@@ -18,12 +18,16 @@ public actor SaveBridge {
 
     public let location: SaveLocation
     public let kinds: [Kind]
+    private let engine: EngineFamily
     private let session: SessionID?
     /// Maximum source bytes loaded at launch. The page cannot lazily read omitted saves.
     public static let maxSeedBytes = 32 << 20
+    /// WebKit enforces a ~5 MiB per-origin quota on localStorage; keep `ls` seeding strictly under 4 MiB.
+    public static let maxLocalStorageBytes = 4 << 20
 
     public init(location: SaveLocation, engine: EngineFamily, session: SessionID? = nil) {
         self.location = location
+        self.engine = engine
         self.session = session
         kinds = [
             Kind(name: "ls", fileExtension: engine == .rpgMakerMV ? "rpgsave" : "webstorage", binary: false),
@@ -74,6 +78,9 @@ public actor SaveBridge {
     /// file writes and fsync never run on the UI actor.
     public func handle(op: String, kind kindName: String, key: String, value: String?) throws {
         guard let kind = kinds.first(where: { $0.name == kindName }) else { throw Failure.invalidMessage("unknown save kind") }
+        if kind.name == "mz", engine != .rpgMakerMZ {
+            throw Failure.invalidMessage("mz saves are only accepted for RPG Maker MZ games")
+        }
         let store = store(kind, key: key)
         switch op {
         case "write":
@@ -83,7 +90,7 @@ public actor SaveBridge {
             guard let data = kind.binary ? Data(base64Encoded: value) : Data(value.utf8) else {
                 throw Failure.invalidMessage("invalid base64 save")
             }
-            try requireSeedRoom(for: data.count, replacing: store.url(for: stem(kind, key: key)))
+            try requireSeedRoom(for: data.count, kind: kind, replacing: store.url(for: stem(kind, key: key)))
             try store.write(data, key: stem(kind, key: key))
             log(.debug, "wrote \(kind.name) \(key) (\(data.count) bytes)")
         case "remove":
@@ -111,21 +118,28 @@ public actor SaveBridge {
         return "OmniPlay could not write to this game's save folder."
     }
 
-    /// `seed()` refuses a launch past `maxSeedBytes`, so a write that would take the whole store there is refused now,
-    /// while the player can still be told, instead of at the next launch.
-    func requireSeedRoom(for bytes: Int, replacing target: URL) throws {
+    /// `seed()` refuses a launch past `maxSeedBytes` (and 4 MiB for `ls` localStorage), so a write that would cross
+    /// either limit is refused now while the player can still be told.
+    func requireSeedRoom(for bytes: Int, kind: Kind, replacing target: URL) throws {
         var total = bytes
-        for store in kinds.flatMap(stores) {
-            for (stem, size) in (try? store.keys()) ?? [] where (try? store.url(for: stem)) != target {
-                total += Int(size)
+        var lsTotal = kind.name == "ls" ? bytes : 0
+        for k in kinds {
+            for store in stores(k) {
+                for (stem, size) in (try? store.keys()) ?? [] where (try? store.url(for: stem)) != target {
+                    total += Int(size)
+                    if k.name == "ls" {
+                        lsTotal += Int(size)
+                    }
+                }
             }
         }
-        guard total <= Self.maxSeedBytes else { throw Failure.seedFull }
+        guard total <= Self.maxSeedBytes, lsTotal <= Self.maxLocalStorageBytes else { throw Failure.seedFull }
     }
 
     /// JSON `{"ls": {key: string}, "mz": {key: base64}}` for `__OMNIPLAY_SAVES__`.
     public func seed() throws -> String {
         var budget = Self.maxSeedBytes
+        var lsBudget = Self.maxLocalStorageBytes
         var out: [String: [String: String]] = [:]
         do {
             for kind in kinds {
@@ -137,11 +151,15 @@ public actor SaveBridge {
                         guard bytes <= budget else {
                             throw Failure.incompleteSeed("Together they exceed the 32 MB launch limit.")
                         }
+                        if kind.name == "ls", bytes > lsBudget {
+                            throw Failure.incompleteSeed("Web storage saves exceed the 4 MB browser quota.")
+                        }
                         guard let data = try store.read(key: stem), data.count <= budget else {
                             throw Failure.incompleteSeed("A save changed or disappeared while it was being read.")
                         }
                         budget -= data.count
                         if kind.name == "ls" {
+                            lsBudget -= data.count
                             guard let key = SaveKey.decodeWebStorage(stem), let text = String(data: data, encoding: .utf8) else {
                                 throw Failure.incompleteSeed("A web save is not valid text.")
                             }

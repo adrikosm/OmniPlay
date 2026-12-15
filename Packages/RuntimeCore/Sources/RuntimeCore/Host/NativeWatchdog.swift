@@ -28,6 +28,7 @@ public final class NativeWatchdog {
 
     /// Frames below this over a whole interval count as stalled; a game may legitimately draw slowly.
     public static let stallFPS = 0.5
+    public static let bootPollInterval: Duration = .milliseconds(50)
     public static let interval: Duration = .seconds(2)
     /// Stalled for this long and the session is treated as hung rather than slow.
     public static let hangLimit: Double = 10
@@ -61,9 +62,10 @@ public final class NativeWatchdog {
         Self.awaitingFirstFrame = !hasDrawn
         task = Task { [weak self] in
             while !Task.isCancelled {
-                do { try await Task.sleep(for: NativeWatchdog.interval) } catch { return }
+                let step = self?.hasDrawn == true ? NativeWatchdog.interval : NativeWatchdog.bootPollInterval
+                do { try await Task.sleep(for: step) } catch { return }
                 guard let self else { return }
-                tick()
+                tick(elapsed: step / .seconds(1))
             }
         }
     }
@@ -91,7 +93,7 @@ public final class NativeWatchdog {
         }
     }
 
-    private func tick() {
+    private func tick(elapsed: Double) {
         let reading = read()
         guard !reading.terminated else { stop(); return }
         // Read even while the app is inactive, so the next sample measures from now: an engine in the background
@@ -104,7 +106,7 @@ public final class NativeWatchdog {
             }
             hasDrawn = true
         } else if !hasDrawn {
-            waitedForFirstFrame += Self.interval / .seconds(1)
+            waitedForFirstFrame += elapsed
         }
         let stuck = reading.hung || reading.framesPerSecond < Self.stallFPS && (hasDrawn || waitedForFirstFrame >= Self.firstFrameLimit)
         guard stuck else { stalledSince = nil; return }

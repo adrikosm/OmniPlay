@@ -122,6 +122,7 @@ public final class RenPyEngineLibrary {
     private struct StateAPI {
         let request: @convention(c) (UnsafePointer<CChar>?, StateReplyFunction?, UnsafeMutableRawPointer?) -> Int32
         let cancel: @convention(c) () -> UnsafeMutableRawPointer?
+        let cancelFor: (@convention(c) (UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer?)?
     }
 
     public let engine: RenPyEngine
@@ -181,12 +182,16 @@ public final class RenPyEngineLibrary {
         )
         self.api = api
         if let request = dlsym(handle, "op_renpy_state_request"), let cancel = dlsym(handle, "op_renpy_state_cancel") {
+            let cancelFor = dlsym(handle, "op_renpy_state_cancel_for").map {
+                unsafeBitCast($0, to: (@convention(c) (UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer?).self)
+            }
             stateAPI = StateAPI(
                 request: unsafeBitCast(
                     request,
                     to: (@convention(c) (UnsafePointer<CChar>?, StateReplyFunction?, UnsafeMutableRawPointer?) -> Int32).self
                 ),
-                cancel: unsafeBitCast(cancel, to: (@convention(c) () -> UnsafeMutableRawPointer?).self)
+                cancel: unsafeBitCast(cancel, to: (@convention(c) () -> UnsafeMutableRawPointer?).self),
+                cancelFor: cancelFor
             )
         }
         OPLog.log(.python, .info, "loaded \(engine.frameworkName) (Ren'Py \(api.version().map { String(cString: $0) } ?? "?"))")
@@ -302,11 +307,14 @@ public final class RenPyEngineLibrary {
                 reply.finish(.failure(MailboxBusy.busy))
                 return
             }
+            nonisolated(unsafe) let expectedContext = context
             Task { @MainActor in
                 try? await Task.sleep(for: timeout)
                 // Still unanswered, so the request in the mailbox is this one: take it back.
-                guard reply.pending, let context = state.cancel() else { return }
-                Unmanaged<StateReply>.fromOpaque(context).takeRetainedValue().finish(.failure(StateBridgeError.timedOut))
+                guard reply.pending else { return }
+                let cancelled = state.cancelFor?(expectedContext) ?? state.cancel()
+                guard let cancelled else { return }
+                Unmanaged<StateReply>.fromOpaque(cancelled).takeRetainedValue().finish(.failure(StateBridgeError.timedOut))
             }
         }
     }

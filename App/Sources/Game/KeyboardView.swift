@@ -9,6 +9,8 @@ import SwiftUI
 struct KeyboardView: View {
     let opacity: Double
     let send: (GameInputEvent) -> Void
+    var onDismiss: (() -> Void)?
+    @Environment(\.scenePhase) private var scenePhase
     @State private var held: Set<GameKey> = []
     @State private var pressed: Set<GameKey> = []
     @State private var function = false
@@ -59,22 +61,69 @@ struct KeyboardView: View {
                         .onSubmit(submit)
                         .padding(.horizontal, Theme.s3)
                         .frame(minHeight: 44)
-                        .surface(radius: 12)
-                    Button("Done") {
+                        .surface(radius: Theme.fieldRadius)
+                    Button("Send") {
                         submit()
                         typing = false
                     }
                     .buttonStyle(.link)
+                    Button("Cancel") {
+                        text = ""
+                        fieldFocused = false
+                        typing = false
+                    }
+                    .buttonStyle(.link)
                 }
+                .padding(.horizontal, Theme.s2)
+                .padding(.vertical, 6)
+                .surface(radius: 16)
+            } else {
+                VStack(spacing: 4) {
+                    if let onDismiss {
+                        HStack {
+                            Spacer()
+                            Capsule()
+                                .fill(Theme.textTertiary.opacity(0.6))
+                                .frame(width: 36, height: 4)
+                            Spacer()
+                            Button {
+                                releaseAll()
+                                onDismiss()
+                            } label: {
+                                Image(systemName: "keyboard.chevron.compact.down")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(Theme.textSecondary)
+                                    .frame(width: 44, height: 28)
+                                    .contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Hide keyboard")
+                        }
+                        .gesture(DragGesture(minimumDistance: 16).onEnded { drag in
+                            if drag.translation.height > 16 {
+                                releaseAll()
+                                onDismiss()
+                            }
+                        })
+                    }
+                    ForEach(rows.indices, id: \.self) { row($0) }
+                }
+                .padding(6)
+                .surface(radius: 16)
+                .opacity(max(opacity, 0.6))
             }
-            VStack(spacing: 4) {
-                ForEach(rows.indices, id: \.self) { row($0) }
-            }
-            .padding(6)
-            .surface(radius: 16)
-            .opacity(max(opacity, 0.6))
         }
         .frame(maxWidth: 720)
+        .onChange(of: fieldFocused) { _, focused in
+            if !focused, typing {
+                typing = false
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                releaseAll()
+            }
+        }
         .onDisappear { releaseAll() }
     }
 
@@ -88,7 +137,7 @@ struct KeyboardView: View {
                 }
             }
         }
-        .frame(height: 34)
+        .frame(height: 40)
     }
 
     @ViewBuilder private func cap(_ key: Key) -> some View {
@@ -102,7 +151,7 @@ struct KeyboardView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(active ? Theme.textPrimary : Theme.fill, in: .rect(cornerRadius: 7, style: .continuous))
             .contentShape(.rect)
-            .accessibilityLabel(key.code.rawValue)
+            .accessibilityLabel(key.code == Self.fn ? "Function keys" : key.code == Self.aa ? "Type text" : KeyCatalog.label(for: key.code))
             .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
         if Self.modifiers.contains(key.code) || key.code == Self.fn || key.code == Self.aa {
             face.onTapGesture { tap(key.code) }

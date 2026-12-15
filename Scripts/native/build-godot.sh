@@ -24,6 +24,7 @@ MODULES="$NATIVE_ROOT/Native/godot/modules"
 WORK="$NATIVE_ROOT/Native/build/godot"
 OUT="$NATIVE_ROOT/Native/prebuilt/godot"
 [[ -f "$SRC/SConstruct" ]] || { echo "Native/godot/src is empty: git submodule update --init Native/godot/src" >&2; exit 1; }
+apply_patches "$SRC" "$NATIVE_ROOT/Native/patches/godot"
 SPINE="$NATIVE_ROOT/Native/spine-runtimes"
 [[ -d "$SPINE/spine-godot/spine_godot" ]] || { echo "Native/spine-runtimes is empty: git submodule update --init Native/spine-runtimes" >&2; exit 1; }
 # Spine as a built-in module: games that ship spine-godot as a Windows-only GDExtension find its classes in the engine.

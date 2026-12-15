@@ -78,6 +78,14 @@
   }
 
   // --- RPG Maker MZ StorageManager ---
+  const encodeBase64Safe = (str) => {
+    try { return btoa(str); } catch (_) {
+      const bytes = new TextEncoder().encode(String(str));
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      return btoa(bin);
+    }
+  };
   const mz = {};
   for (const [key, b64] of Object.entries(saves.mz || {})) { try { mz[key] = atob(b64); } catch (_) {} }
   const patchMZ = () => {
@@ -88,7 +96,7 @@
     const origLoad = SM.loadZip.bind(SM), origExists = SM.exists.bind(SM), origRemove = SM.remove.bind(SM);
     SM.saveZip = (name, zip) => {
       const k = key(name);
-      return emit({ op: "write", kind: "mz", key: k, value: btoa(zip) }).then(() => { mz[k] = zip; });
+      return emit({ op: "write", kind: "mz", key: k, value: encodeBase64Safe(zip) }).then(() => { mz[k] = zip; });
     };
     SM.loadZip = (name) => { const k = key(name); return k in mz ? Promise.resolve(mz[k]) : origLoad(name); };
     SM.exists = (name) => key(name) in mz || origExists(name);
@@ -116,5 +124,5 @@
   let tries = 0;
   const timer = setInterval(() => { if (patch() || ++tries > 600) clearInterval(timer); }, 50);
   document.addEventListener("DOMContentLoaded", patch);
-  window.addEventListener("load", patch);
+  window.addEventListener("load", () => { patch(); setTimeout(() => clearInterval(timer), 2000); });
 })();

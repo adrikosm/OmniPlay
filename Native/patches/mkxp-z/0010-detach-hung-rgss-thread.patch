@@ -1,0 +1,17 @@
+diff --git a/src/main.cpp b/src/main.cpp
+index e33bb7f..c64c917 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -649,7 +649,11 @@ void EngineHost::runSession(int argc, char *argv[]) {
+   }
+ 
+   if (rgssThread_) {
+-    SDL_WaitThread(rgssThread_, 0);
++    if (acked) {
++      SDL_WaitThread(rgssThread_, 0);
++    } else {
++      SDL_DetachThread(rgssThread_);
++    }
+     rgssThread_ = nullptr;
+   }
+ 

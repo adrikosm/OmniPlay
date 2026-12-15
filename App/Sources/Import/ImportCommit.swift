@@ -32,7 +32,7 @@ extension ImportPipeline {
             try register(plan, id: id)
             attachCover(plan, id: id)
             restoreRescuedSaves(plan, id: id)
-            OPLog.log(.importer, .info, "registered \(id) \(plan.title) as \(plan.report.descriptor.engine.rawValue)", session: session)
+            OPLog.log(.importer, .info, "registered \(id) as \(plan.report.descriptor.engine.rawValue)", session: session)
             return id
         } catch {
             try? OriginalGuard.unseal(originalRoot: paths.tier(.original, for: id))
@@ -94,7 +94,7 @@ extension ImportPipeline {
             }
             discardGenerated(id)
             attachCover(plan, id: id)
-            OPLog.log(.importer, .info, "replaced \(id) with \(plan.title)", session: session)
+            OPLog.log(.importer, .info, "replaced \(id)", session: session)
             return id
         } catch {
             let failure = error
@@ -296,7 +296,7 @@ extension ImportPipeline {
         guard let rescue = RescuedSaves.find(titleHash: plan.fingerprint, paths: paths).first else { return }
         do {
             try RescuedSaves.restore(from: rescue.directory, into: SaveLocation.forGame(id, paths: paths))
-            OPLog.log(.importer, .info, "restored rescued saves for \(plan.title)", session: session)
+            OPLog.log(.importer, .info, "restored rescued saves for \(id)", session: session)
         } catch {
             OPLog.log(.importer, .error, "rescued saves not restored: \(error)", session: session)
         }

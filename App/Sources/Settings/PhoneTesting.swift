@@ -73,11 +73,13 @@ enum PhoneTesting {
 
     // MARK: Memory warning
 
-    /// The memory warning iOS sends when the phone runs short, sent now. A private call; fine for a personal build.
+    /// The memory warning iOS sends when the phone runs short, sent now. Guarded for personal QA builds only.
     @MainActor
     static func simulateMemoryWarning() {
         OPLog.log(.memory, .default, "memory warning requested from Settings → Testing")
-        UIApplication.shared.perform(NSSelectorFromString("_performMemoryWarning"))
+        #if DEBUG || OMNIPLAY_PERSONAL_QA
+            UIApplication.shared.perform(NSSelectorFromString("_performMemoryWarning"))
+        #endif
     }
 
     // MARK: Signing expiry
@@ -93,13 +95,22 @@ enum PhoneTesting {
         return plist["ExpirationDate"] as? Date
     }()
 
-    /// A notification a day before the build expires, so it can be rebuilt before OmniPlay stops opening.
-    static func remindBeforeExpiry() async {
-        guard let expiry = signingExpiry else { return }
-        OPLog.log(.runtime, .info, "this build is signed until \(expiry.formatted(.iso8601))")
-        let remindAt = expiry.addingTimeInterval(-86400)
+    static let expiryReminderKey = "omniplay.signing.expiryReminder"
+
+    /// Schedules or cancels the day-before signing expiry reminder on explicit user opt-in.
+    static func setExpiryReminder(enabled: Bool) async -> Bool {
         let center = UNUserNotificationCenter.current()
-        guard remindAt > .now, await (try? center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+        guard enabled else {
+            center.removePendingNotificationRequests(withIdentifiers: ["signing-expiry"])
+            UserDefaults.standard.set(false, forKey: expiryReminderKey)
+            return false
+        }
+        guard let expiry = signingExpiry else { return false }
+        let remindAt = expiry.addingTimeInterval(-86400)
+        guard remindAt > .now, await (try? center.requestAuthorization(options: [.alert, .sound])) == true else {
+            UserDefaults.standard.set(false, forKey: expiryReminderKey)
+            return false
+        }
         let content = UNMutableNotificationContent()
         content.title = "OmniPlay expires tomorrow"
         content.body = "Rebuild and install it from your Mac before then; your games and saves stay on the phone."
@@ -109,6 +120,14 @@ enum PhoneTesting {
             content: content,
             trigger: UNCalendarNotificationTrigger(dateMatching: when, repeats: false)
         ))
+        UserDefaults.standard.set(true, forKey: expiryReminderKey)
+        return true
+    }
+
+    /// Re-schedules the reminder after a fresh sideload only if the user already opted in.
+    static func refreshExpiryReminderIfOptedIn() async {
+        guard UserDefaults.standard.bool(forKey: expiryReminderKey) else { return }
+        _ = await setExpiryReminder(enabled: true)
     }
 
     // MARK: Export everything

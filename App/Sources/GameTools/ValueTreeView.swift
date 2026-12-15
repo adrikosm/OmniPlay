@@ -4,17 +4,23 @@ import RuntimeCore
 import SwiftUI
 
 /// A list, a set of values or a game object, one level at a time and a page at a time, in the same layout as
-/// Variables. Engines that list children themselves (`.nested`, Ren'Py) answer with every value inside, objects too,
-/// and their plain values are edited in place by path; anything else is shown as it is.
+/// Variables. When opened from a recursive search hit (`highlightPath`), the matched child is pinned right at the
+/// top in an accent-highlighted section and propagates the remaining path on drill-down.
 struct ValueTreeView: View {
     let title: String
     let target: StateTarget
     @State var value: StateValue
     let tools: MutationEngine
+    /// Remaining path steps from this container to the search hit (e.g. `["bank", "money"]` -> `["money"]`).
+    var highlightPath: [String] = []
+    var highlightPreview: String?
+    @State private var query = ""
     @State private var error: String?
     @State private var page = StatePage(size: 60)
     /// The bridge's page of children, for `.nested` engines.
     @State private var listed: StateInspectionResult?
+    /// Highlighted child fetched directly when it falls outside the current page of a `.nested` container.
+    @State private var pinnedEntry: StateEntry?
     @State private var loading = false
     @Wide private var wide
 
@@ -36,39 +42,78 @@ struct ValueTreeView: View {
         }
     }
 
-    private var shown: [StateEntry] {
-        fromBridge ? listed?.entries ?? [] : Array(derived.dropFirst(page.offset).prefix(page.size))
+    private var allVisible: [StateEntry] {
+        let base = fromBridge ? (listed?.entries ?? []) : derived
+        let filtered = query.trimmingCharacters(in: .whitespaces).isEmpty
+            ? base
+            : StateSearch.filterAndRank(base, query: query, names: true, values: true)
+        return fromBridge ? filtered : Array(filtered.dropFirst(page.offset).prefix(page.size))
     }
 
-    private var hasMore: Bool { fromBridge ? listed?.hasMore ?? false : page.offset + page.size < derived.count }
-    private var total: Int? { fromBridge ? listed?.total : derived.count }
+    private var highlightedKey: String? { highlightPath.first }
+    private var remainingHighlight: [String] { Array(highlightPath.dropFirst()) }
+
+    /// The pinned child matching `highlightPath.first`, enriched with any remaining path hint for multi-level drill-down.
+    private var highlighted: StateEntry? {
+        guard let key = highlightedKey, query.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        let base = pinnedEntry ?? (fromBridge ? listed?.entries : derived)?.first { $0.name == key }
+        guard var entry = base else { return nil }
+        if !remainingHighlight.isEmpty {
+            let suffix = remainingHighlight.joined(separator: ".")
+            entry.matchHint = StateMatchHint(
+                relativePath: remainingHighlight,
+                preview: highlightPreview ?? suffix,
+                matchCount: 1
+            )
+        }
+        return entry
+    }
+
+    private var shown: [StateEntry] {
+        guard let key = highlighted?.name else { return allVisible }
+        return allVisible.filter { $0.name != key }
+    }
+
+    private var hasMore: Bool {
+        if !query.trimmingCharacters(in: .whitespaces).isEmpty { return false }
+        return fromBridge ? listed?.hasMore ?? false : page.offset + page.size < derived.count
+    }
+
+    private var total: Int? {
+        if !query.trimmingCharacters(in: .whitespaces).isEmpty { return allVisible.count }
+        return fromBridge ? listed?.total : derived.count
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.s3) {
                     Color.clear.frame(height: 0).id("top")
+                    SearchField(text: $query, prompt: "Filter inside \(title)")
                     if let error {
                         Text(error).font(.footnote).foregroundStyle(Theme.danger)
                     }
-                    if shown.isEmpty, !loading {
-                        Text("Nothing inside.").font(.subheadline).foregroundStyle(Theme.textSecondary).padding(.vertical, Theme.s4)
+                    if let match = highlighted {
+                        VStack(alignment: .leading, spacing: Theme.s2) {
+                            Text("Matched")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Theme.accent)
+                            GlassSection {
+                                rowView(for: match, propagateHighlight: true)
+                            }
+                            .overlay(
+                                RoundedRectangle(cornerRadius: Theme.listRadius, style: .continuous)
+                                    .strokeBorder(Theme.accent.opacity(0.65), lineWidth: 1.5)
+                                    .allowsHitTesting(false)
+                            )
+                        }
+                    }
+                    if shown.isEmpty, highlighted == nil, !loading {
+                        Text(query.isEmpty ? "Nothing inside." : "No match for \"\(query)\".")
+                            .font(.subheadline).foregroundStyle(Theme.textSecondary).padding(.vertical, Theme.s4)
                     }
                     ValueColumns(entries: shown, wide: wide) { entry in
-                        VariableRow(
-                            entry: entry,
-                            live: tools.watched[entry.target] ?? tools.frozen[entry.target],
-                            tools: tools,
-                            error: nil
-                        ) { operation in
-                            let result = await tools.apply(operation, to: entry.target)
-                            if result.result == .rejected {
-                                error = result.validation.first?.message
-                            } else {
-                                error = nil
-                                await reload()
-                            }
-                        }
+                        rowView(for: entry, propagateHighlight: false)
                     }
                     .rise(0)
                     PageBar(page: page, hasMore: hasMore, total: total, loading: loading) { next in
@@ -81,15 +126,36 @@ struct ValueTreeView: View {
             }
             .modifier(BackToTopPastEnd(proxy: proxy))
         }
+        .scrollDismissesKeyboard(.interactively)
+        .keyboardDoneToolbar()
         .canvas()
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .overlay {
-            if loading, shown.isEmpty {
+            if loading, shown.isEmpty, highlighted == nil {
                 ProgressView()
             }
         }
         .task(id: page) { await reload() }
+    }
+
+    private func rowView(for entry: StateEntry, propagateHighlight: Bool) -> some View {
+        VariableRow(
+            entry: entry,
+            live: tools.watched[entry.target] ?? tools.frozen[entry.target],
+            tools: tools,
+            error: nil,
+            highlightPath: propagateHighlight ? remainingHighlight : [],
+            highlightPreview: propagateHighlight ? highlightPreview : nil
+        ) { operation in
+            let result = await tools.apply(operation, to: entry.target)
+            if result.result == .rejected {
+                error = result.validation.first?.message
+            } else {
+                error = nil
+                await reload()
+            }
+        }
     }
 
     /// The current page again after a change: from the bridge, or the whole value for engines without children.
@@ -99,13 +165,22 @@ struct ValueTreeView: View {
         do {
             if fromBridge {
                 listed = try await tools.inspector.inspect(.children(of: target, page: page))
+                if let key = highlightedKey {
+                    if let hit = listed?.entries.first(where: { $0.name == key }) {
+                        pinnedEntry = hit
+                    } else if let childTarget = target.child(key),
+                              var fetched = try? await tools.inspector.inspect(.get(childTarget)).entries.first {
+                        fetched.name = key
+                        pinnedEntry = fetched
+                    }
+                }
             } else if let refreshed = try await tools.inspector.inspect(.get(target)).entries.first?.value {
                 value = refreshed
             }
         } catch StateBridgeError.timedOut {
             error = "The game did not answer in time. Resume it for a moment, then try again."
         } catch {
-            self.error = "This value is not available: \(error)"
+            self.error = "This value is not available: \(error.localizedDescription)"
         }
     }
 }

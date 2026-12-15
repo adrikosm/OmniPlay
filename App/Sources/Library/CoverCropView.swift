@@ -134,7 +134,7 @@ struct CoverCropView: View {
     @ViewBuilder private var placementButtons: some View {
         Button("Fit") { set(fit) }.buttonStyle(PillButtonStyle(kind: .secondary, height: 40))
         Button("Fill") { set(fill) }.buttonStyle(PillButtonStyle(kind: .secondary, height: 40))
-        Button("Centre") { withAnimation(Theme.motion(Theme.settle, reduce: reduceMotion)) { offset = .zero } }
+        Button("Center") { withAnimation(Theme.motion(Theme.settle, reduce: reduceMotion)) { offset = .zero } }
             .buttonStyle(PillButtonStyle(kind: .secondary, height: 40))
     }
 

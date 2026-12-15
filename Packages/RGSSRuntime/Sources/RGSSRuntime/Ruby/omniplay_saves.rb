@@ -113,6 +113,10 @@ if OmniPlaySaves.active?
     alias _omniplay_prev_rename rename unless method_defined?(:_omniplay_prev_rename)
     alias _omniplay_prev_read read unless method_defined?(:_omniplay_prev_read)
     alias _omniplay_prev_readlines readlines unless method_defined?(:_omniplay_prev_readlines)
+    alias _omniplay_prev_stat stat unless method_defined?(:_omniplay_prev_stat)
+    alias _omniplay_prev_write write if respond_to?(:write) && !method_defined?(:_omniplay_prev_write)
+    alias _omniplay_prev_binwrite binwrite if respond_to?(:binwrite) && !method_defined?(:_omniplay_prev_binwrite)
+    alias _omniplay_prev_binread binread if respond_to?(:binread) && !method_defined?(:_omniplay_prev_binread)
 
     def open(path, *args, &block)
       target = OmniPlaySaves.write_mode?(args) ? OmniPlaySaves.write_target(path, args) : OmniPlaySaves.read_target(path)
@@ -159,6 +163,28 @@ if OmniPlaySaves.active?
       _omniplay_prev_readlines(OmniPlaySaves.read_target(path), *args)
     end
 
+    def stat(path)
+      _omniplay_prev_stat(OmniPlaySaves.read_target(path))
+    end
+
+    if method_defined?(:_omniplay_prev_write)
+      def write(path, *args)
+        _omniplay_prev_write(OmniPlaySaves.write_target(path, ["w"]), *args)
+      end
+    end
+
+    if method_defined?(:_omniplay_prev_binwrite)
+      def binwrite(path, *args)
+        _omniplay_prev_binwrite(OmniPlaySaves.write_target(path, ["wb"]), *args)
+      end
+    end
+
+    if method_defined?(:_omniplay_prev_binread)
+      def binread(path, *args)
+        _omniplay_prev_binread(OmniPlaySaves.read_target(path), *args)
+      end
+    end
+
     # Only the game's own copies can go; the originals in the sealed folder stay, as they would on a read-only disk.
     def delete(*paths)
       paths.each { |p| _omniplay_prev_delete(OmniPlaySaves.read_target(p)) }
@@ -178,7 +204,21 @@ if OmniPlaySaves.active?
       ruby2_keywords :new
       ruby2_keywords :read
       ruby2_keywords :readlines
+      ruby2_keywords :write if method_defined?(:_omniplay_prev_write)
+      ruby2_keywords :binwrite if method_defined?(:_omniplay_prev_binwrite)
+      ruby2_keywords :binread if method_defined?(:_omniplay_prev_binread)
     end
+  end
+
+  class << IO
+    alias _omniplay_prev_io_read read unless method_defined?(:_omniplay_prev_io_read)
+
+    def read(path, *args)
+      target = path.is_a?(String) && !path.start_with?("|") ? OmniPlaySaves.read_target(path) : path
+      _omniplay_prev_io_read(target, *args)
+    end
+
+    ruby2_keywords :read if respond_to?(:ruby2_keywords, true)
   end
 
   module FileTest

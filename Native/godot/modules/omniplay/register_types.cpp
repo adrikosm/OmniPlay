@@ -1,5 +1,10 @@
-// Nothing to register: the module exists to compile the host shim (op_godot.mm) with the engine's own flags.
+// The module compiles the host shim (op_godot.mm) with the engine's own flags, and speeds up scene loading.
 #include "register_types.h"
 
-void initialize_omniplay_module(ModuleInitializationLevel p_level) {}
+#include "op_godot_textures.inc"
+
+void initialize_omniplay_module(ModuleInitializationLevel p_level) {
+	if (p_level == MODULE_INITIALIZATION_LEVEL_SCENE)
+		op_textures::watch();
+}
 void uninitialize_omniplay_module(ModuleInitializationLevel p_level) {}

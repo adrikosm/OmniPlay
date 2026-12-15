@@ -124,37 +124,29 @@ struct OverlayControls: View {
                         .ignoresSafeArea(.keyboard)
                         .transition(.opacity)
                 }
-                if overlay.keyStrip, overlay.hasPad {
-                    KeyboardView(opacity: overlay.layouts?.opacity ?? opacity, send: send)
-                        .gameControlHitRegion()
-                        // In landscape the button column runs down the trailing edge; the keyboard stops before it.
-                        .padding(.leading, Theme.s3)
-                        .padding(.trailing, overlay.landscape ? 66 : Theme.s3)
-                        .padding(.bottom, Theme.s2)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                if overlay.keyStrip {
+                    KeyboardView(opacity: overlay.layouts?.opacity ?? opacity, send: send) {
+                        overlay.keyStrip = false
+                    }
+                    .gameControlHitRegion()
+                    // In landscape the button column runs down the trailing edge; the keyboard stops before it.
+                    .padding(.leading, Theme.s3)
+                    .padding(.trailing, overlay.landscape ? 66 : Theme.s3)
+                    .padding(.bottom, overlay.landscape ? 20 : 12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
                 VStack(spacing: Theme.s2) {
-                    if !overlay.landscape, topInset >= 44 {
-                        // Portrait beside a Dynamic Island: the band at the top is not the game's (the web view and
-                        // the engines' pictures start below it), so the buttons go there, either side of the island.
-                        // The layout editor stays in the pause menu.
-                        HStack(spacing: 10) {
-                            if !overlay.chromeHidden, overlay.hasPad {
-                                padButton
-                                keysButton
-                            }
-                            Spacer()
-                            eyeButton
-                        }
-                        .padding(.trailing, 54)
-                        .offset(y: (topInset - 44) / 2 - topInset - rowTop)
-                        .simultaneousGesture(swipeToHidePad)
-                    } else if !overlay.landscape {
+                    if !overlay.landscape {
                         HStack(spacing: 10) {
                             Spacer()
-                            if !overlay.chromeHidden, overlay.hasPad {
-                                gameButtons
+                            if !overlay.chromeHidden {
+                                if overlay.hasPad {
+                                    gameButtons
+                                } else {
+                                    fastForwardButton
+                                    keysButton
+                                }
                             }
                             eyeButton
                         }
@@ -232,7 +224,7 @@ struct OverlayControls: View {
     }
 
     /// The landscape column: the eye nearest the pause button, then the game's buttons. Engines that read the screen
-    /// themselves get only fast forward, which Ren'Py means as Skip.
+    /// themselves still get fast forward / Skip and the virtual keyboard (for Ren'Py Shift+O / Shift+D or naming).
     @ViewBuilder private var buttons: some View {
         eyeButton
         if !overlay.chromeHidden {
@@ -240,6 +232,7 @@ struct OverlayControls: View {
                 gameButtons
             } else {
                 fastForwardButton
+                keysButton
             }
         }
     }
@@ -281,6 +274,11 @@ struct OverlayControls: View {
         )
         .onChange(of: overlay.chromeHidden) { _, hidden in
             hidden ? wakeEye() : resetEye()
+        }
+        .onChange(of: voiceOver) { _, enabled in
+            if enabled {
+                resetEye()
+            }
         }
     }
 
@@ -356,7 +354,8 @@ final class ControlsPassthroughView: UIView {
     var regions: [CGRect] = []
 
     override func point(inside point: CGPoint, with _: UIEvent?) -> Bool {
-        regions.contains { $0.contains(point) }
+        let global = convert(point, to: nil)
+        return regions.contains { $0.contains(global) }
     }
 }
 

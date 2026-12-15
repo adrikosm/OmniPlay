@@ -121,12 +121,13 @@ struct GameFilesView: View {
                 Text(searching && scope == .game ? entry.realRelativePath : name(entry))
                     .font(Theme.value).foregroundStyle(Theme.textPrimary).lineLimit(2).truncationMode(.middle)
                 if !entry.isDirectory {
-                    Text(entry.size.formatted(.byteCount(style: .file))).font(.footnote).foregroundStyle(Theme.textSecondary)
+                    Text(entry.size.formatted(.byteCount(style: .file)))
+                        .font(.footnote.monospacedDigit()).foregroundStyle(Theme.textSecondary)
                 }
             }
             Spacer(minLength: Theme.s2)
             if tag(entry) != "Game" {
-                InfoPill(text: tag(entry))
+                RowValue(text: tag(entry))
             }
             if entry.isDirectory {
                 Chevron()

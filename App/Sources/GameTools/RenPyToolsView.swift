@@ -108,7 +108,7 @@ struct RenPyToolsView: View {
                     .accessibilityLabel(execute ? "Run" : "Evaluate")
                 }
                 terminal
-                recall("Favourites", favourites)
+                recall("Favorites", favourites)
                 recall("Recent", Array(history.suffix(12).reversed()))
             }
         } else {
@@ -146,10 +146,10 @@ struct RenPyToolsView: View {
                     Image(systemName: favourites.contains(code) ? "star.fill" : "star")
                         .foregroundStyle(favourites.contains(code) ? Theme.textPrimary : Theme.textTertiary)
                         .contentTransition(.symbolEffect(.replace))
-                        .frame(width: 32, height: 44)
+                        .frame(width: 44, height: 44)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(favourites.contains(code) ? "Remove from favourites" : "Add to favourites")
+                .accessibilityLabel(favourites.contains(code) ? "Remove from favorites" : "Add to favorites")
             }
         }
         .padding(.horizontal, Theme.s4)
@@ -228,7 +228,7 @@ struct RenPyToolsView: View {
             Button { Task { await markSeen() } } label: {
                 ListRow(icon: "eye", title: "Mark everything as seen", subtitle: seenResult ?? "Unlocks galleries, lets Skip pass all text")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.row)
             .disabled(tools?.console == nil || running)
         }
     }

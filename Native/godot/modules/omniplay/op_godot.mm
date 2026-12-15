@@ -6,10 +6,14 @@
 #include "core/config/engine.h"
 #include "core/input/input.h"
 #include "core/input/input_event.h"
+#include "core/object/message_queue.h"
 #include "core/os/keyboard.h"
 #include "core/os/main_loop.h"
 #include "core/version.h"
 #include "main/main.h"
+#include "scene/main/scene_tree.h"
+#include "scene/main/window.h"
+#include "servers/rendering/rendering_server.h"
 #import "drivers/apple_embedded/app_delegate_service.h"
 #import "drivers/apple_embedded/godot_view_apple_embedded.h"
 #import "drivers/apple_embedded/godot_view_controller.h"
@@ -19,12 +23,13 @@
 
 #include <atomic>
 
+#include "op_godot_pc.inc"
 #include "op_godot_state.inc"
 
 #define OP_EXPORT extern "C" __attribute__((visibility("default")))
 
 // user:// and the cache go where OmniPlay keeps the game's saves and caches (stock iOS Godot uses Documents).
-class OmniPlayOS : public OS_IOS {
+class OmniPlayOS : public OmniPlayPC<OS_IOS> {
 public:
 	String user_dir;
 	String cache_dir;
@@ -51,12 +56,21 @@ OP_EXPORT int op_godot_setup(int argc, char **argv, const char *user_dir, const 
 	os = new OmniPlayOS();
 	os->user_dir = String::utf8(user_dir ? user_dir : "");
 	os->cache_dir = String::utf8(cache_dir ? cache_dir : "");
+	op_files::configure_from(argc, argv, user_dir);
 	Error err = Main::setup(argv[0], argc - 1, &argv[1], false);
 	if (err != OK) {
 		status = OP_GODOT_STATUS_FAILED;
 		return err;
 	}
 	os->initialize_modules();
+	// Desktop exports configured for Vulkan cannot start Vulkan on iOS without MoltenVK; map to Metal.
+	for (const char *key : { "rendering/rendering_device/driver.ios", "rendering/rendering_device/driver" }) {
+		if (String(ProjectSettings::get_singleton()->get_setting(key, "")).to_lower() == "vulkan") {
+			ProjectSettings::get_singleton()->set_setting(key, "metal");
+		}
+	}
+	// The Metal driver keeps no pipeline cache of Godot's kind; looking for one only leaves an empty user://vulkan.
+	ProjectSettings::get_singleton()->set_setting("rendering/rendering_device/pipeline_cache/enable", false);
 	// Compiled shaders are a cache, not the game's data: without this they land in user://, among the saves (and in
 	// every save backup). The renderer reads the path when setup2 creates it.
 	if (!os->cache_dir.is_empty())
@@ -81,6 +95,7 @@ OP_EXPORT void op_godot_request(int command) {
 	case OP_GODOT_COMMAND_PAUSE:
 		if (status == OP_GODOT_STATUS_RUNNING) {
 			os->on_focus_out();
+			op_close::flush();
 			[controller.godotView stopRendering];
 			status = OP_GODOT_STATUS_PAUSED;
 		}
@@ -96,13 +111,35 @@ OP_EXPORT void op_godot_request(int command) {
 			status = OP_GODOT_STATUS_RUNNING;
 		}
 		break;
-	case OP_GODOT_COMMAND_STOP:
-		// Godot cannot be set up again in this process; stopping sends the game what iOS sends on backgrounding
-		// (NOTIFICATION_APPLICATION_PAUSED, where games save) and stops drawing.
+	case OP_GODOT_COMMAND_ABANDON:
+		// The engine crashed: only what backgrounding does, nothing that runs more of the game.
 		if (status == OP_GODOT_STATUS_RUNNING || status == OP_GODOT_STATUS_PAUSED) {
 			os->on_enter_background();
 			[controller.godotView stopRendering];
 			status = OP_GODOT_STATUS_STOPPED;
+		}
+		break;
+	case OP_GODOT_COMMAND_CLOSE:
+		if (status == OP_GODOT_STATUS_RUNNING || status == OP_GODOT_STATUS_PAUSED) {
+			status = OP_GODOT_STATUS_RUNNING;
+			[controller.godotView startRendering]; // the game may need frames to finish its save
+			op_close::ask();
+		}
+		break;
+	case OP_GODOT_COMMAND_STOP:
+		if (status == OP_GODOT_STATUS_RUNNING || status == OP_GODOT_STATUS_PAUSED) {
+			op_close::flush();
+			os->on_enter_background();
+			op_close::flush();
+			[controller.godotView stopRendering];
+			status = OP_GODOT_STATUS_STOPPED;
+			op_close::leave_tree();
+		}
+		break;
+	case OP_GODOT_COMMAND_TERMINATE:
+		if (status == OP_GODOT_STATUS_RUNNING || status == OP_GODOT_STATUS_PAUSED) {
+			op_close::run_out(os);
+			op_godot_request(OP_GODOT_COMMAND_STOP);
 		}
 		break;
 	default:
@@ -128,6 +165,13 @@ OP_EXPORT void op_godot_key(const char *name, int pressed) {
 	event->set_keycode(key);
 	event->set_physical_keycode(key);
 	event->set_pressed(pressed != 0);
+	if (pressed != 0) {
+		if (strcmp(name, "Space") == 0) {
+			event->set_unicode(U' ');
+		} else if (name[0] && !name[1] && (unsigned char)name[0] >= 32 && (unsigned char)name[0] < 127) {
+			event->set_unicode((char32_t)(unsigned char)name[0]);
+		}
+	}
 	Input::get_singleton()->parse_input_event(event);
 }
 
@@ -138,6 +182,7 @@ OP_EXPORT void op_godot_app_event(int event) {
 	case 0: os->on_focus_out(); break;
 	case 1:
 		os->on_enter_background();
+		op_close::flush();
 		resume_owed = status == OP_GODOT_STATUS_PAUSED;
 		break;
 	// Paused from the menu: leave the engine asleep; on_exit_background would restart rendering and audio.

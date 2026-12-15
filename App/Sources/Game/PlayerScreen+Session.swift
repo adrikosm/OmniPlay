@@ -171,9 +171,9 @@ extension PlayerScreen {
             return false
         }
         model.activeCapture = capture
-        capture.onControllerCountChanged = { [weak capture] count in
+        capture.onControllerCountChanged = { count in
             overlay.controllers = count
-            OPLog.log(.ui, .info, "controllers connected: \(count) \(capture?.connectedNames ?? [])")
+            OPLog.log(.ui, .info, "controllers connected: \(count)")
         }
         capture.start()
         OPLog.log(
@@ -253,7 +253,7 @@ extension PlayerScreen {
         if hung {
             return .hang
         }
-        return ContinuousClock.now - startedAt <= FallbackPolicy.bootWindow ? .crashAtBoot : .crashInPlay
+        return (!introReached || ContinuousClock.now - startedAt <= FallbackPolicy.bootWindow) ? .crashAtBoot : .crashInPlay
     }
 
     /// A failure at boot gets one retry on a sibling runtime (`FallbackPolicy`); anything else, or a second failure,
@@ -263,11 +263,17 @@ extension PlayerScreen {
         failing = true
         Task {
             let elapsed = ContinuousClock.now - startedAt
-            if !leaving, category.mayFallBack, elapsed <= FallbackPolicy.bootWindow {
+            if !leaving, category.mayFallBack, (!introReached || elapsed <= FallbackPolicy.bootWindow) {
                 // Stopped first: the stop spends the engine's slots, and the candidate must see which are left.
                 await model.stopPlaying(reason: .crash(detail: message))
                 guard !leaving else { return }
-                if let runtime = await model.fallbackCandidate(for: game, snapshot: snapshot, failure: category, elapsed: elapsed) {
+                if let runtime = await model.fallbackCandidate(
+                    for: game,
+                    snapshot: snapshot,
+                    failure: category,
+                    elapsed: elapsed,
+                    introReached: introReached
+                ) {
                     // Flashed, not set: a retry that plays must not keep the line over the game.
                     flash("Trying a compatible runtime (\(DetectionExplainer.name(runtime)))…", seconds: 8)
                     failing = false
@@ -319,20 +325,22 @@ extension PlayerScreen {
         // Removing the input views releases any held key, modifier or mouse button before resuming later.
         overlay.paused = true
         let start = ContinuousClock.now
-        await model.pause()
-        // Left while the engine was pausing: no menu or frozen frame over a screen that is going away.
-        guard !leaving else { return }
-        // Never present the menu behind a native engine's window (e.g. if paused while booting or stalled).
+        // Hide the native engine window right away so PauseMenu appears immediately even on a slow-pausing engine.
         if host.engineWindow?.isHidden == false {
             host.showFrozenFrame(nil)
         }
-        let engine = Self.ms(since: start)
         withTransaction(\.disablesAnimations, true) { menuShown = true }
+        await model.pause()
+        // Left while the engine was pausing: no menu or frozen frame over a screen that is going away.
+        guard !leaving, menuShown else { return }
+        let engine = Self.ms(since: start)
         let frame = host.frozenFrameView.isHidden
             ? await model.coordinator?.captureScreen(width: 480 / (host.view.window?.screen.scale ?? 3))
             : host.frozenFrameView.image?.cgImage
         let captured = Self.ms(since: start)
-        pausedFrame = await Task.detached { PauseBackdrop.make(frame) }.value
+        let backdrop = await Task.detached { PauseBackdrop.make(frame) }.value
+        guard !leaving, menuShown else { return }
+        pausedFrame = backdrop
         OPLog.log(.ui, .debug, "pause timing: engine \(engine) ms, frame \(captured) ms, backdrop \(Self.ms(since: start)) ms")
     }
 

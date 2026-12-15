@@ -70,8 +70,22 @@
             try fm.createDirectory(at: work, withIntermediateDirectories: true)
             snapshotURL = work.appending(path: "pause.png")
 
+            // Mount enabled Overrides/* (mods & translations) via an O(1) APFS-cloned overlay folder so EasyRPG sees them.
+            let overrideLayers = configuration.layers
+                .filter { $0.tier == .overrides && $0.name != "overrides/host" && fm.fileExists(atPath: $0.root.path(percentEncoded: false)) }
+                .sorted { $0.priority < $1.priority }
+            let projectPath: URL
+            if !overrideLayers.isEmpty {
+                let overlayDir = work.appending(path: "overlay", directoryHint: .isDirectory)
+                try? fm.removeItem(at: overlayDir)
+                try await Self.buildOverlay(base: game, overlays: overrideLayers.map(\.root), into: overlayDir)
+                projectPath = overlayDir
+            } else {
+                projectPath = game
+            }
+
             arguments = [
-                "--project-path", game.path(percentEncoded: false),
+                "--project-path", projectPath.path(percentEncoded: false),
                 "--save-path", saves.path(percentEncoded: false),
                 "--config-path", work.path(percentEncoded: false),
                 "--log-file", configuration.logDirectory.appending(path: "easyrpg.log").path(percentEncoded: false),
@@ -102,6 +116,7 @@
             self.host = host
             // SDL's view controller owns the orientation once its window is key; this is its hint for which ones.
             setenv("SDL_IOS_ORIENTATIONS", host.orientationPreference == .portrait ? "Portrait" : "LandscapeLeft LandscapeRight", 1)
+            setenv("SDL_IOS_HIDE_HOME_INDICATOR", "2", 1)
             try library.boot(arguments: arguments) { [weak self] status in self?.engineExited(status: status) }
 
             // The window appears once Player::Init has read the database. The wait is against the clock: the
@@ -250,6 +265,29 @@
             // The game's own Shutdown ends the session too; the player screen leaves when it hears about it.
             if adopted, !stopping {
                 host?.runtimeDidEmit(.ended(status: status))
+            }
+        }
+
+        /// Builds a merged APFS-cloned view of `base` + `overlays` (in priority order) so EasyRPG reads mods and
+        /// translation overrides without modifying the sealed `Original/` folder.
+        private nonisolated static func buildOverlay(base: URL, overlays: [URL], into destination: URL) async throws {
+            let fm = FileManager.default
+            try fm.createDirectory(at: destination, withIntermediateDirectories: true)
+            for root in [base] + overlays {
+                try LazyDirectoryWalker.walk(root: root, skipHidden: false) { entry in
+                    guard !entry.isSymbolicLink else { return .continue }
+                    let target = destination.appending(path: entry.relativePath)
+                    if entry.isDirectory {
+                        try fm.createDirectory(at: target, withIntermediateDirectories: true)
+                    } else {
+                        try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        try? fm.removeItem(at: target)
+                        if clonefile(entry.url.path(percentEncoded: false), target.path(percentEncoded: false), 0) != 0 {
+                            try fm.copyItem(at: entry.url, to: target)
+                        }
+                    }
+                    return .continue
+                }
             }
         }
     }

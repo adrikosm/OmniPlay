@@ -97,6 +97,7 @@ public enum DetectionExplainer {
         case .godotPCK: "Godot"
         case .scummvm: "ScummVM"
         case .kirikiri: "KiriKiri"
+        case .flash: "Flash"
         case .refusals: "Native engine"
         case .versionBuckets: "Runtime choice"
         case .media: "Media"

@@ -106,7 +106,7 @@ struct PauseMenu: View {
             .confirmationDialog("Leave the game?", isPresented: $confirmExit, titleVisibility: .visible) {
                 Button("Leave", role: .destructive) { close(then: onExit) }
             } message: {
-                Text("RPG Maker games write their autosave slot first. Other games keep only what they already saved.")
+                Text("RPG Maker, Ren'Py and Godot games get a moment to save first. Other games keep only what they already saved.")
             }
         }
         .presentationBackground(.clear)
@@ -127,7 +127,7 @@ struct PauseMenu: View {
             Theme.canvas.opacity(reduceTransparency ? 1 : 0.72)
         }
         .opacity(shown ? 1 : 0)
-        .animation(.easeOut(duration: 0.35), value: backdrop != nil)
+        .animation(Theme.motion(.easeOut(duration: 0.35), reduce: reduceMotion), value: backdrop != nil)
         .ignoresSafeArea()
     }
 
@@ -305,16 +305,14 @@ struct PauseMenu: View {
                             title: "Controls",
                             subtitle: controllerConnected ? "Controller connected" : nil,
                             minHeight: 44
-                        ) {
-                            Chevron()
-                        }
+                        )
                     }
                     .buttonStyle(.row)
                     .ring(focus == .controls)
                 }
                 if let engineMenu {
                     Button { close(then: onEngineMenu) } label: {
-                        ListRow(icon: "list.bullet.rectangle", title: engineMenu, minHeight: 44) { Chevron() }
+                        ListRow(icon: "list.bullet.rectangle", title: engineMenu, minHeight: 44)
                     }
                     .buttonStyle(.row)
                     .ring(focus == .engineMenu)
@@ -343,7 +341,7 @@ struct PauseMenu: View {
             }
             GlassSection {
                 Button { captureCover() } label: {
-                    ListRow(icon: "photo.on.rectangle", title: "Use as cover", minHeight: 44) { Chevron() }
+                    ListRow(icon: "photo.on.rectangle", title: "Use as cover", minHeight: 44)
                 }
                 .buttonStyle(.row)
                 .ring(focus == .cover)
@@ -354,7 +352,7 @@ struct PauseMenu: View {
                 .ring(focus == .logs)
                 Button { confirmExit = true } label: {
                     HStack(spacing: Theme.s3) {
-                        Image(systemName: "xmark").font(.body).frame(width: 26).accessibilityHidden(true)
+                        Image(systemName: "rectangle.portrait.and.arrow.right").font(.body).frame(width: 26).accessibilityHidden(true)
                         Text("Leave game").font(.subheadline)
                         Spacer()
                     }

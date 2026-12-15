@@ -12,6 +12,15 @@ struct CoverImage: View {
     var title: String?
     @State private var image: CGImage?
 
+    init(path: String?, engine: EngineFamily, maxPixels: CGFloat = 512, title: String? = nil) {
+        self.path = path
+        self.engine = engine
+        self.maxPixels = maxPixels
+        self.title = title
+        let cached = path.flatMap { Self.cache.object(forKey: "\(Int(maxPixels)) \($0)" as NSString) }
+        _image = State(initialValue: cached)
+    }
+
     var body: some View {
         ZStack {
             if let image {
@@ -33,7 +42,6 @@ struct CoverImage: View {
                 image = cached
                 return
             }
-            image = nil
             let url = HostSession.shared.paths.url(forStored: path)
             let thumbnail = await Task.detached { Self.thumbnail(url, maxPixels: max) }.value
             guard !Task.isCancelled else { return }

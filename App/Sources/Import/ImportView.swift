@@ -97,8 +97,8 @@ struct ImportView: View {
     private static let formatRows = [
         ("folder", "Game folders", "As copied from a PC or Mac, including Ren'Py .app bundles"),
         ("doc.zipper", "Archives", "zip, 7z, RAR, tar, gz, xz and zstd, nested ones too"),
-        ("macwindow", "Windows installers", "Self-extracting .exe with CAB, zip, 7z or RAR inside; Godot .exe and .pck"),
-        ("gamecontroller", "Engines that play", "RPG Maker 2000 to MZ, Ren'Py 7 and 8, Godot 3 and 4, HTML5"),
+        ("macwindow", "Windows installers", "Self-extracting .exe with CAB, zip, 7z or RAR inside; Godot .exe/.pck and Flash .exe/.swf"),
+        ("gamecontroller", "Engines that play", "RPG Maker 2000 to MZ, Ren'Py 7 and 8, Godot 3 and 4, Flash (.swf), HTML5"),
     ]
 }
 
@@ -285,12 +285,24 @@ private struct ImportRow: View {
     static func copy(for failure: ImportFailure) -> String {
         switch failure {
         case let .unreadableSource(s): "The source could not be read: \(s)"
-        case let .unsupportedContainer(hex): "This file type is not supported yet (\(hex))."
+        case let .unsupportedContainer(detail):
+            if !detail.isEmpty, detail.allSatisfy(\.isHexDigit) {
+                "This file type is not supported yet (\(detail))."
+            } else {
+                "This file cannot be imported: \(detail)."
+            }
         case let .safetyViolation(v): "Rejected for safety: \(v.detail)\(v.entryPath.map { " at \($0)" } ?? "")."
         case let .storageInsufficient(required, available):
             "Not enough space: needs \(required.formatted(.byteCount(style: .file))), "
                 + "\(available.formatted(.byteCount(style: .file))) available. Free up space on this iPhone, then import again."
-        case let .extractionFailed(entry, underlying): "Extraction failed at \(entry): \(underlying)"
+        case let .extractionFailed(entry, underlying):
+            if underlying.localizedCaseInsensitiveContains("truncated") || underlying.localizedCaseInsensitiveContains("unexpected eof") {
+                "This archive is incomplete or damaged. Re-download it and try importing again."
+            } else if entry.isEmpty || entry == "(header)" {
+                "Could not open archive: \(underlying)"
+            } else {
+                "Extraction failed at \(entry): \(underlying)"
+            }
         case .passwordRequired: "This archive is password protected."
         case .passwordIncorrect: "That password did not open the archive."
         case let .missingVolume(name): "Missing archive volume: \(name). Keep all volumes together and choose the first one."

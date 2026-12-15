@@ -123,7 +123,7 @@ struct RuntimePageView: View {
                         }
                         .frame(minHeight: 44)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.row)
                 }
             }
             Button("Back to automatic choice") { Task { await choose(nil) } }

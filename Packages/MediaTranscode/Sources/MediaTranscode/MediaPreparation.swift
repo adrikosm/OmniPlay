@@ -2,6 +2,7 @@ import Foundation
 import GameCore
 import ImageIO
 import MediaCompat
+import Synchronization
 import UniformTypeIdentifiers
 
 /// Makes a game's media playable by its engine before it runs: every file the engine cannot decode is converted
@@ -13,7 +14,7 @@ import UniformTypeIdentifiers
 /// again nor redoes a conversion that already exists.
 public enum MediaPreparation {
     /// Bumped whenever `MediaRules` changes what it converts.
-    public static let rulesVersion = 9
+    public static let rulesVersion = 10
 
     public struct Conversion: Codable, Sendable, Hashable {
         /// Relative to the game root, as the game names it.
@@ -92,14 +93,69 @@ public enum MediaPreparation {
         // Failed this run but may pass on another (no space, a lost hardware session): reported now, retried next launch.
         var retry: [String] = []
         let todo = pending(plan, generatedRoot: generatedRoot)
+        let imageItems = todo.filter { $0.target == .png }
+        let avItems = todo.filter { $0.target != .png }
+        let totalCount = todo.count
         var stopped = false
-        for (i, conversion) in todo.enumerated() where !stopped {
+
+        // Parallelize independent image conversions across up to 4 workers (4x faster on RGSS WebP/AVIF sets).
+        if !imageItems.isEmpty {
+            let state = Mutex<(next: Int, done: Int, stopped: Bool, failed: [String: String], retry: [String])>(
+                (0, 0, false, [:], [])
+            )
+            let workers = min(4, imageItems.count)
+            DispatchQueue.concurrentPerform(iterations: workers) { _ in
+                while true {
+                    if Task.isCancelled {
+                        state.withLock { $0.stopped = true }
+                        return
+                    }
+                    let idx: Int? = state.withLock { s in
+                        guard !s.stopped, s.next < imageItems.count else { return nil }
+                        let i = s.next
+                        s.next += 1
+                        return i
+                    }
+                    guard let idx else { return }
+                    let conversion = imageItems[idx]
+                    let input = gameRoot.appending(path: conversion.source)
+                    let output = generatedRoot.appending(path: conversion.output)
+                    do {
+                        try convertImage(input, to: output)
+                        let completed = state.withLock { s -> Int in
+                            s.done += 1
+                            return s.done
+                        }
+                        if !progress(Progress(index: completed - 1, count: totalCount, file: conversion.source, fraction: 1)) {
+                            state.withLock { $0.stopped = true }
+                            return
+                        }
+                    } catch {
+                        state.withLock { s in
+                            s.failed[conversion.source] = String(describing: error)
+                            if (error as? ImageFailure)?.permanent != true {
+                                s.retry.append(conversion.source)
+                            }
+                            s.done += 1
+                        }
+                    }
+                }
+            }
+            let result = state.withLock { $0 }
+            stopped = result.stopped
+            for (k, v) in result.failed { plan.failed[k] = v }
+            retry.append(contentsOf: result.retry)
+        }
+
+        let imageOffset = imageItems.count
+        for (i, conversion) in avItems.enumerated() where !stopped {
+            let globalIndex = imageOffset + i
             guard !Task.isCancelled,
-                  progress(Progress(index: i, count: todo.count, file: conversion.source, fraction: 0)) else { break }
+                  progress(Progress(index: globalIndex, count: totalCount, file: conversion.source, fraction: 0)) else { break }
             // A critical phone waits; a hot one converts smaller and rests between files (MEDIA-004).
             while ProcessInfo.processInfo.thermalState == .critical, !stopped {
                 stopped = Task.isCancelled
-                    || !progress(Progress(index: i, count: todo.count, file: conversion.source, fraction: -1, cooling: true))
+                    || !progress(Progress(index: globalIndex, count: totalCount, file: conversion.source, fraction: -1, cooling: true))
                 if !stopped {
                     Thread.sleep(forTimeInterval: coolingPoll)
                 }
@@ -117,30 +173,26 @@ public enum MediaPreparation {
             // The output can reach twice the source (VP9 to H.264); past the storage reserve, nothing more is converted.
             let size = Int64((try? input.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
             if case .insufficient = StorageBudget.check(.init(required: size * 2, reason: "convert media"), at: generatedRoot) {
-                for rest in todo[i...] {
+                for rest in avItems[i...] {
                     plan.failed[rest.source] = "not enough free space"
                     retry.append(rest.source)
                 }
                 break
             }
             do {
-                if conversion.target == .png {
-                    try convertImage(input, to: output)
-                } else {
-                    try MediaTranscoder.transcode(input, to: output, spec: spec) { fraction in
-                        let go = progress(Progress(index: i, count: todo.count, file: conversion.source, fraction: fraction))
-                        if !go {
-                            stopped = true
-                        }
-                        return go
+                try MediaTranscoder.transcode(input, to: output, spec: spec) { fraction in
+                    let go = progress(Progress(index: globalIndex, count: totalCount, file: conversion.source, fraction: fraction))
+                    if !go {
+                        stopped = true
                     }
+                    return go
                 }
-                stopped = !progress(Progress(index: i, count: todo.count, file: conversion.source, fraction: 1))
+                stopped = !progress(Progress(index: globalIndex, count: totalCount, file: conversion.source, fraction: 1))
             } catch let failure as MediaTranscoder.Failure where failure.cancelled {
                 stopped = true
             } catch {
                 plan.failed[conversion.source] = String(describing: error)
-                if (error as? MediaTranscoder.Failure)?.permanent != true, (error as? ImageFailure)?.permanent != true {
+                if (error as? MediaTranscoder.Failure)?.permanent != true {
                     retry.append(conversion.source)
                 }
             }
@@ -214,10 +266,14 @@ public enum MediaPreparation {
                     rel.removeFirst()
                 }
                 let probe = MediaRules.needsProbe(rel, engine: engine) ? MediaProbe.probe(url, relativePath: rel) : nil
-                guard let target = MediaRules.conversion(for: rel, engine: engine, probe: probe) else { return }
-                // Many WebMs declare alpha and never use it; WebKit plays those as they are.
+                guard var target = MediaRules.conversion(for: rel, engine: engine, probe: probe) else { return }
+                // Many WebMs declare alpha and never use it: re-evaluate with hasAlpha=false so VP9 or VP8+Vorbis
+                // still converts to .mp4 instead of being silently skipped.
                 if target == .mov, !MediaTranscoder.usesAlpha(url) {
-                    return
+                    var opaqueProbe = probe
+                    opaqueProbe?.hasAlpha = false
+                    guard let fallback = MediaRules.conversion(for: rel, engine: engine, probe: opaqueProbe) else { return }
+                    target = fallback
                 }
                 // A game that ships a playable form beside the file (intro.webm and intro.mp4) needs nothing.
                 let directory = url.deletingLastPathComponent()

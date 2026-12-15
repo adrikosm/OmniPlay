@@ -11,10 +11,11 @@
             "omniplay.save",
             "omniplay.heartbeat",
             "omniplay.translate",
+            "omniplay.quit",
         ]
 
         enum Event {
-            case heartbeat, booted, console(level: String, message: String), navigationFailed(String), processTerminated
+            case heartbeat, booted, quit, console(level: String, message: String), navigationFailed(String), processTerminated
             case saveFailed(String)
             case missedText(String)
         }
@@ -22,7 +23,9 @@
         private let session: SessionID
         private let saves: SaveBridge?
         private let onEvent: @MainActor (Event) -> Void
-        var prepareNavigation: (@MainActor (WKWebView, URL?) async throws -> Void)?
+        var allowExternalNetwork = false
+        var loopbackPort: Int = 0
+        var prepareNavigation: (@MainActor (WKWebView, URL?, Bool) async throws -> Void)?
 
         init(session: SessionID, saves: SaveBridge?, onEvent: @escaping @MainActor (Event) -> Void) {
             self.session = session
@@ -49,6 +52,8 @@
                 if let text = body["text"] as? String, text.count <= 2000 {
                     onEvent(.missedText(text))
                 }
+            case "omniplay.quit":
+                onEvent(.quit)
             default: break
             }
         }
@@ -88,9 +93,18 @@
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
-            guard navigationAction.targetFrame?.isMainFrame == true else { return .allow }
+            let url = navigationAction.request.url
+            guard navigationAction.targetFrame?.isMainFrame == true else {
+                // Block non-loopback subframes when external network access is disabled.
+                if !allowExternalNetwork, let scheme = url?.scheme?.lowercased(), ["http", "https"].contains(scheme),
+                   !(url?.host == "127.0.0.1" && url?.port == loopbackPort) {
+                    return .cancel
+                }
+                return .allow
+            }
+            let isLinkActivated = navigationAction.navigationType == .linkActivated
             do {
-                try await prepareNavigation?(webView, navigationAction.request.url)
+                try await prepareNavigation?(webView, url, isLinkActivated)
                 return .allow
             } catch is CancellationError {
                 return .cancel
@@ -101,6 +115,8 @@
         }
 
         func webViewWebContentProcessDidTerminate(_: WKWebView) { onEvent(.processTerminated) }
+
+        func webViewDidClose(_: WKWebView) { onEvent(.quit) }
 
         // MARK: The page's alert, confirm and prompt
 

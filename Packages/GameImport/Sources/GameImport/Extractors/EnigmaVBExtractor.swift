@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import GameCore
 
@@ -26,6 +27,8 @@ public struct EnigmaVBExtractor: Sendable {
         var table = try Table(data: Data(contentsOf: url, options: .alwaysMapped), sectionOffset: Int(sectionOffset))
         let validator = EntryValidator(limits: limits)
         var totals = RunningTotals()
+        var monotonicDecompressed: Int64 = 0
+        var createdDirs = Set<String>()
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
 
         func walk(count: Int, prefix: String, depth: Int) throws {
@@ -55,12 +58,20 @@ public struct EnigmaVBExtractor: Sendable {
                 case let .extract(rel):
                     let target = destination.appending(path: rel)
                     if node.folder {
-                        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+                        if createdDirs.insert(rel).inserted {
+                            try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+                        }
                         try walk(count: node.count, prefix: path, depth: depth + 1)
                         continue
                     }
-                    try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    // Last wins, as in the packer: the earlier copy's bytes leave the totals the audit checks.
+                    if let slash = rel.lastIndex(of: "/") {
+                        let parent = String(rel[..<slash])
+                        if createdDirs.insert(parent).inserted {
+                            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        }
+                    }
+                    // Last wins, as in the packer: the earlier copy's bytes leave disk totals, while monotonicDecompressed
+                    // still counts every byte ever inflated so repeated overwrites cannot hide an extraction bomb.
                     if let old = try? target.resourceValues(forKeys: [.fileSizeKey]).fileSize {
                         totals.declaredBytes -= Int64(old)
                         totals.writtenBytes -= Int64(old)
@@ -74,7 +85,10 @@ public struct EnigmaVBExtractor: Sendable {
                         )
                     }
                     totals.writtenBytes += Int64(written)
-                    if let v = validator.checkWritten(totals, sourceBytes: Int64(table.data.count)) {
+                    monotonicDecompressed += Int64(written)
+                    var bombTotals = totals
+                    bombTotals.writtenBytes = max(totals.writtenBytes, monotonicDecompressed)
+                    if let v = validator.checkWritten(bombTotals, sourceBytes: Int64(table.data.count)) {
                         throw v
                     }
                     progress?(totals.writtenBytes, rel)
@@ -176,15 +190,30 @@ public struct EnigmaVBExtractor: Sendable {
             return n
         }
 
-        /// Writes one body; stored when the sizes match, otherwise a chunk table followed by aPLib chunks.
+        /// Writes one body using `O_NOFOLLOW`; stored when sizes match, otherwise aPLib chunks.
         func write(_ n: Node, to target: URL) throws -> Int {
-            _ = FileManager.default.createFile(atPath: target.path(percentEncoded: false), contents: nil)
-            let out = try FileHandle(forWritingTo: target)
-            defer { try? out.close() }
+            let fd = Darwin.open(target.path(percentEncoded: false), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o644)
+            guard fd >= 0 else { throw ExtractionError.write(path: target.lastPathComponent, errno: errno) }
+            defer { Darwin.close(fd) }
+            func writeBytes(_ ptr: UnsafeRawPointer, count: Int) throws {
+                var done = 0
+                while done < count {
+                    let w = Darwin.write(fd, ptr.advanced(by: done), count - done)
+                    if w < 0 {
+                        if errno == EINTR { continue }
+                        throw ExtractionError.write(path: target.lastPathComponent, errno: errno)
+                    }
+                    done += w
+                }
+            }
             let end = n.offset + n.stored
             guard n.original != n.stored else {
-                for at in stride(from: n.offset, to: end, by: EnigmaVBExtractor.slice) {
-                    try out.write(contentsOf: data[at ..< min(at + EnigmaVBExtractor.slice, end)])
+                try data.withUnsafeBytes { raw in
+                    guard let base = raw.baseAddress else { return }
+                    for at in stride(from: n.offset, to: end, by: EnigmaVBExtractor.slice) {
+                        let len = min(EnigmaVBExtractor.slice, end - at)
+                        try writeBytes(base.advanced(by: at), count: len)
+                    }
                 }
                 return n.stored
             }
@@ -200,7 +229,11 @@ public struct EnigmaVBExtractor: Sendable {
                 let chunk = try data[at ..< at + packed].withUnsafeBytes {
                     try APLib.depack($0, limit: min(EnigmaVBExtractor.maxChunk, n.original - written))
                 }
-                try out.write(contentsOf: chunk)
+                try chunk.withUnsafeBytes { raw in
+                    if let base = raw.baseAddress, !raw.isEmpty {
+                        try writeBytes(base, count: raw.count)
+                    }
+                }
                 written += chunk.count
                 row += 12
                 at += packed
@@ -226,15 +259,36 @@ enum APLib {
             guard header <= raw.count else { throw damaged }
             raw = UnsafeRawBufferPointer(rebasing: raw[header ..< header + min(packed, raw.count - header)])
         }
-        let s = raw
-        struct End: Error {}
-        var out: [UInt8] = []
-        var i = 0, tag = 0, bits = 0, r0 = 0, lwm = false
-        func byte() throws -> Int {
-            guard i < s.count else { throw End() }
-            i += 1
-            return Int(s[i - 1])
+        guard limit > 0, let srcBase = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return [] }
+        let srcCount = raw.count
+        var cap = min(limit, max(256, srcCount * 4))
+        var dst = UnsafeMutablePointer<UInt8>.allocate(capacity: cap)
+        defer { dst.deallocate() }
+        var outCount = 0
+
+        @inline(__always)
+        func grow(to needed: Int) {
+            var newCap = cap
+            while newCap < needed { newCap = min(limit, newCap << 1) }
+            let next = UnsafeMutablePointer<UInt8>.allocate(capacity: newCap)
+            if outCount > 0 { memcpy(next, dst, outCount) }
+            dst.deallocate()
+            dst = next
+            cap = newCap
         }
+
+        struct End: Error {}
+        var i = 0, tag = 0, bits = 0, r0 = 0, lwm = false
+
+        @inline(__always)
+        func byte() throws -> Int {
+            guard i < srcCount else { throw End() }
+            let b = Int(srcBase[i])
+            i += 1
+            return b
+        }
+
+        @inline(__always)
         func bit() throws -> Int {
             if bits == 0 {
                 tag = try byte()
@@ -243,6 +297,8 @@ enum APLib {
             bits -= 1
             return (tag >> bits) & 1
         }
+
+        @inline(__always)
         func gamma() throws -> Int {
             var v = 1
             repeat {
@@ -251,20 +307,37 @@ enum APLib {
             } while try bit() == 1
             return v
         }
+
+        @inline(__always)
         func put(_ b: UInt8) throws {
-            guard out.count < limit else { throw damaged }
-            out.append(b)
+            guard outCount < limit else { throw damaged }
+            if outCount == cap { grow(to: outCount + 1) }
+            dst[outCount] = b
+            outCount += 1
         }
+
+        @inline(__always)
         func copy(_ offset: Int, _ length: Int) throws {
-            guard offset > 0, offset <= out.count, length <= limit - out.count else { throw damaged }
-            for _ in 0 ..< length {
-                out.append(out[out.count - offset])
+            guard offset > 0, offset <= outCount, length <= limit - outCount else { throw damaged }
+            let needed = outCount + length
+            if needed > cap { grow(to: needed) }
+            if offset >= length {
+                memcpy(dst.advanced(by: outCount), dst.advanced(by: outCount - offset), length)
+                outCount = needed
+            } else {
+                var pos = outCount
+                let end = needed
+                while pos < end {
+                    dst[pos] = dst[pos - offset]
+                    pos += 1
+                }
+                outCount = end
             }
         }
+
         do {
             try put(UInt8(byte()))
             while true {
-                // The opcode is the run of leading 1 bits: 0, 10, 110 or 111.
                 var ones = 0
                 while ones < 3, try bit() == 1 {
                     ones += 1
@@ -287,7 +360,7 @@ enum APLib {
                 case 2:
                     let b = try byte()
                     if b >> 1 == 0 {
-                        return out
+                        return Array(UnsafeBufferPointer(start: dst, count: outCount))
                     }
                     try copy(b >> 1, 2 + (b & 1))
                     r0 = b >> 1
@@ -306,6 +379,6 @@ enum APLib {
                 }
             }
         } catch is End {}
-        return out
+        return Array(UnsafeBufferPointer(start: dst, count: outCount))
     }
 }

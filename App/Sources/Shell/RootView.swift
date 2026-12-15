@@ -39,6 +39,19 @@ struct RootView: View {
                 }
                 .searchable(text: $query, prompt: "Titles in your library")
                 .disabled(model.phase == .launching)
+                .background {
+                    // Hardware keyboard navigation shortcuts (iPad / Bluetooth keyboard).
+                    Group {
+                        Button("Library") { model.selectedTab = .library }.keyboardShortcut("1", modifiers: .command)
+                        Button("Import") { model.selectedTab = .importGames }.keyboardShortcut("2", modifiers: .command)
+                        Button("Settings") { model.selectedTab = .settings }.keyboardShortcut("3", modifiers: .command)
+                        Button("Search") { model.selectedTab = .search }.keyboardShortcut("f", modifiers: .command)
+                        Button("Settings") { model.selectedTab = .settings }.keyboardShortcut(",", modifiers: .command)
+                    }
+                    .opacity(0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
             case let .storeFailed(message):
                 RecoveryView(message: message)
             }
@@ -72,7 +85,7 @@ struct RootView: View {
     private var unexpectedEndMessage: String {
         let cause = model.lastCrash.map { "\n\nCause: \($0)" } ?? ""
         guard !model.unexpectedEnds.isEmpty else {
-            return "The crash report is in Settings → Export diagnostics.\(cause)"
+            return "The crash report is in Settings / Export diagnostics.\(cause)"
         }
         return "OmniPlay stopped while \(ListFormatter.localizedString(byJoining: model.unexpectedEnds)) was running. "
             + "Saves and backups has a copy of any saves from before that session, and its log is under Diagnostics.\(cause)"
@@ -106,7 +119,7 @@ private struct StartupView: View {
         .accessibilityLabel("OmniPlay. Opening your library")
         .task {
             assembled = true
-            try? await Task.sleep(for: .milliseconds(reduceMotion ? 300 : 1300))
+            try? await Task.sleep(for: .milliseconds(reduceMotion ? 150 : 550))
             played()
         }
     }
@@ -191,20 +204,15 @@ struct Split<Leading: View, Trailing: View>: View {
     @Wide private var wide
 
     var body: some View {
-        if wide {
-            HStack(alignment: .top, spacing: spacing) {
-                if let leadingWidth {
-                    leading.frame(width: leadingWidth, alignment: .topLeading)
-                } else {
-                    leading.frame(maxWidth: .infinity, alignment: .topLeading)
-                }
-                trailing.frame(maxWidth: .infinity, alignment: .topLeading)
-            }
-        } else {
-            VStack(alignment: .leading, spacing: Theme.s6) {
-                leading
-                trailing
-            }
+        let layout = wide
+            ? AnyLayout(HStackLayout(alignment: .top, spacing: spacing))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.s6))
+        layout {
+            leading
+                .frame(width: wide ? leadingWidth : nil, alignment: .topLeading)
+                .frame(maxWidth: wide && leadingWidth == nil ? .infinity : nil, alignment: .topLeading)
+            trailing
+                .frame(maxWidth: wide ? .infinity : nil, alignment: .topLeading)
         }
     }
 }

@@ -1,0 +1,24 @@
+diff --git a/platform/iphone/godot_view_renderer.mm b/platform/iphone/godot_view_renderer.mm
+index 1190189..d6d4935 100644
+--- a/platform/iphone/godot_view_renderer.mm
++++ b/platform/iphone/godot_view_renderer.mm
+@@ -42,6 +42,8 @@
+ #import <QuartzCore/QuartzCore.h>
+ #import <UIKit/UIKit.h>
+ 
++extern "C" int op_godot3_status(void);
++
+ @interface GodotViewRenderer ()
+ 
+ @property(assign, nonatomic) BOOL hasFinishedProjectDataSetup;
+@@ -55,6 +57,10 @@ @interface GodotViewRenderer ()
+ @implementation GodotViewRenderer
+ 
+ - (BOOL)setupView:(UIView *)view {
++	if (op_godot3_status() >= 4) {
++		return YES; // stopped by the host from the run loop this frame turned: no frame may follow
++	}
++
+ 	if (self.hasFinishedSetup) {
+ 		return NO;
+ 	}

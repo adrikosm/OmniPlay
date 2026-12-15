@@ -4,7 +4,7 @@ public extension DetectionPipeline {
         DetectionPipeline(
             detectors: [
                 RefusalDetectors(), RGSSDetector(), RenPyDetector(), RPGMakerMVMZDetector(), MVMZPluginScanner(),
-                RM2kDetector(), GodotPCKDetector(), KiriKiriDetector(), ScummVMDetector(), WebEngineDetector(),
+                RM2kDetector(), GodotPCKDetector(), KiriKiriDetector(), FlashDetector(), ScummVMDetector(), WebEngineDetector(),
             ],
             analyzers: [RuntimeBucketClassifier(), MediaRequirementAnalyzer(), SaveStrategyAnalyzer()]
         )

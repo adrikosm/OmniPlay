@@ -26,6 +26,7 @@ struct GameDetailView: View {
     @State var showGameArt = false
     @State var photoItem: PhotosPickerItem?
     @State var lowMemory = false
+    @State var allowExternalNetwork = false
     @State var preflight: LaunchPreflight?
     @State var confirmRelaunch = false
     @State var confirmDelete = false
@@ -51,6 +52,8 @@ struct GameDetailView: View {
         var snapshot: String?
         /// `game` is the record as the page opened; playing updates this one.
         var lastPlayedAt: Date?
+        var activeOverrides: [String] = []
+        var failedMedia = 0
     }
 
     /// The cover is seeded once: `game` is the record as the page opened, and `.task` runs again whenever the page
@@ -83,7 +86,7 @@ struct GameDetailView: View {
                 .padding(.bottom, Theme.s8)
             }
             .scrollBounceBehavior(.basedOnSize)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height - $0.safeAreaInsets.top - $0.safeAreaInsets.bottom } action: {
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
                 viewport = $0
             }
         }
@@ -96,6 +99,7 @@ struct GameDetailView: View {
         }
         .task {
             lowMemory = model.isLowMemory(game.id)
+            allowExternalNetwork = model.allowsExternalNetwork(game.id)
             await load()
             if let snapshot {
                 preflight = await model.preflight(game, snapshot: snapshot)
@@ -164,21 +168,16 @@ struct GameDetailView: View {
 
     // MARK: Hero
 
-    @ViewBuilder var hero: some View {
-        if wide {
-            HStack(alignment: .top, spacing: 34) {
-                cover(width: 172)
-                details
-            }
-            .padding(.top, Theme.s1)
-            .padding(.leading, Theme.s6)
-        } else {
-            VStack(alignment: .leading, spacing: Theme.s6) {
-                cover(width: 150)
-                details
-            }
-            .padding(.top, Theme.s4)
+    var hero: some View {
+        let layout = wide
+            ? AnyLayout(HStackLayout(alignment: .top, spacing: 34))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.s6))
+        return layout {
+            cover(width: wide ? 172 : 150)
+            details
         }
+        .padding(.top, wide ? Theme.s1 : Theme.s4)
+        .padding(.leading, wide ? Theme.s6 : 0)
     }
 
     func cover(width: CGFloat) -> some View {
@@ -304,21 +303,18 @@ struct GameDetailView: View {
     func fact(_ label: String, _ value: String, failed: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label).font(.footnote).foregroundStyle(Theme.textSecondary)
-            Text(value).font(.subheadline.weight(.semibold)).foregroundStyle(failed ? Theme.danger : Theme.textPrimary)
-                .fixedSize()
+            Text(value).font(.subheadline.weight(.semibold).monospacedDigit()).foregroundStyle(failed ? Theme.danger : Theme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
     }
 
-    /// "Technical details" and a small chevron that nudges down; a tap scrolls to them.
+    /// "Technical details" button; a tap scrolls directly to technical details.
     func hint(_ reveal: @escaping () -> Void) -> some View {
         Button(action: reveal) {
             HStack(spacing: 6) {
                 Text("Technical details")
                 Image(systemName: "chevron.down").font(.caption.weight(.semibold))
-                    .phaseAnimator(reduceMotion ? [0.0] : [0.0, 4.0]) { chevron, y in chevron.offset(y: y) } animation: { _ in
-                        .easeInOut(duration: 0.7)
-                    }
             }
             .font(.footnote.weight(.medium))
             .foregroundStyle(Theme.textSecondary)
@@ -326,7 +322,7 @@ struct GameDetailView: View {
             .padding(.horizontal, Theme.s4)
             .contentShape(.rect)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressButtonStyle(scale: 0.97))
         .rise(6)
     }
 }

@@ -35,7 +35,9 @@ private struct MaskedRise: ViewModifier {
             .clipped()
             .padding(.bottom, -4)
             .onAppear {
-                withAnimation(Theme.motion(Theme.mask, reduce: reduceMotion).delay(delay + 0.09 * Double(line))) { shown = true }
+                withAnimation(Theme.motion(Theme.mask, reduce: reduceMotion).delay(reduceMotion ? 0 : delay + 0.09 * Double(line))) {
+                    shown = true
+                }
             }
     }
 }
@@ -51,7 +53,9 @@ private struct WipeIn: ViewModifier {
             .mask(alignment: .leading) {
                 GeometryReader { geo in Rectangle().frame(width: shown || reduceMotion ? geo.size.width : 0) }
             }
-            .onAppear { withAnimation(Theme.wipe.delay(delay)) { shown = true } }
+            .onAppear {
+                withAnimation(Theme.motion(Theme.wipe, reduce: reduceMotion).delay(reduceMotion ? 0 : delay)) { shown = true }
+            }
     }
 }
 
@@ -85,7 +89,8 @@ private struct DisplayType: ViewModifier {
     @ScaledMetric(relativeTo: .largeTitle) private var scale: CGFloat = 1
 
     func body(content: Content) -> some View {
-        content.font(.system(size: size * scale, weight: weight)).tracking(-0.035 * size * scale).foregroundStyle(Theme.textPrimary)
+        let clamped = min(scale, 1.5)
+        content.font(.system(size: size * clamped, weight: weight)).tracking(-0.035 * size * clamped).foregroundStyle(Theme.textPrimary)
     }
 }
 

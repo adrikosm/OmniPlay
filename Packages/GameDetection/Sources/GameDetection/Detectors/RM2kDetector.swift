@@ -31,11 +31,17 @@ public struct RM2kDetector: Detector {
         )
         var fullPackage = false
         if let ini = ctx.iniText("RPG_RT.ini") {
-            fullPackage = ini.contains("FullPackageFlag=1")
+            fullPackage = ini.firstMatch(of: /FullPackageFlag\s*=\s*1/) != nil
             if let m = ini
-                .firstMatch(of: /GameTitle=(.+)/) {
+                .firstMatch(of: /GameTitle\s*=\s*(.+)/) {
                 r.partial.title = String(m.1).trimmingCharacters(in: .whitespacesAndNewlines)
             }
+        }
+        // If RPG_RT.ini exists as non-UTF-8 Shift-JIS bytes, pass code page 932 so EasyRPG renders Japanese text cleanly.
+        if let rawIni = ctx.header("RPG_RT.ini", bytes: 4096),
+           String(data: rawIni, encoding: .utf8) == nil,
+           String(data: rawIni, encoding: .shiftJIS) != nil {
+            r.partial.profileHints["encoding"] = "932"
         }
         if !fullPackage {
             r.partial.warnings.append(.rtpRequired(family == .rpgMaker2003 ? "RPG Maker 2003 RTP" : "RPG Maker 2000 RTP"))

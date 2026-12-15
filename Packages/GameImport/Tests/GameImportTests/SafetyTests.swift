@@ -278,4 +278,78 @@ struct SafetyTests {
         }
         return out
     }
+
+    @Test("SWF sniffing, Flash Projector PE tail, long-comment ZIP preflight, and truncated ZIP rejection")
+    func flashAndZipFixes() throws {
+        // 1. SWF magic bytes (FWS, CWS, ZWS) and invalid rejections.
+        #expect(ContainerSniffer.identify(header: Data([0x46, 0x57, 0x53, 15, 0x20, 0, 0, 0])) == .swf)
+        #expect(ContainerSniffer.identify(header: Data([0x43, 0x57, 0x53, 15, 0x9F, 0xA8, 0x28, 0x02])) == .swf)
+        #expect(ContainerSniffer.identify(header: Data([0x5A, 0x57, 0x53, 14, 0x10, 0, 0, 0])) == .swf)
+        #expect(ContainerSniffer.identify(header: Data([0x43, 0x57, 0x53, 0, 0x10, 0, 0, 0])) == .unknown)
+        #expect(ContainerSniffer.identify(header: Data([0x43, 0x57, 0x53, 15, 0x04, 0, 0, 0])) == .unknown)
+
+        // 2. GameRootLocator locates a folder holding an .swf.
+        let swfRoot = try TemporaryGameRoot(name: "swf-root")
+        defer { swfRoot.remove() }
+        _ = try swfRoot.file("sub/game.swf", Data([0x46, 0x57, 0x53, 10, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))
+        let located = try GameRootLocator.locate(stagingRoot: swfRoot.url)
+        #expect(located.relativePath == "sub")
+
+        // 3. PEOverlayScanner unwraps Flash Projector .exe (56 34 12 FA + u32 LE size).
+        let projRoot = try TemporaryGameRoot(name: "flash-proj")
+        defer { projRoot.remove() }
+        var exe = Data(repeating: 0, count: 0x200)
+        exe[0] = 0x4D; exe[1] = 0x5A // MZ
+        exe[0x3C] = 0x80 // e_lfanew = 0x80
+        exe[0x80] = 0x50; exe[0x81] = 0x45 // PE\0\0
+        exe[0x84] = 0x4C; exe[0x85] = 0x01 // x86
+        exe[0x80 + 24 + 60] = 0x00; exe[0x80 + 24 + 61] = 0x02 // sizeOfHeaders = 0x200
+        let swfPayload = Data([0x43, 0x57, 0x53, 15, 0x40, 0, 0, 0, 0x78, 0x9C, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01])
+        exe.append(swfPayload)
+        exe.append(contentsOf: [0x56, 0x34, 0x12, 0xFA])
+        withUnsafeBytes(of: UInt32(swfPayload.count).littleEndian) { exe.append(contentsOf: $0) }
+        let exeURL = try projRoot.file("projector.exe", exe)
+        let scanned = try PEOverlayScanner.scan(exeURL)
+        #expect(scanned?.kind == .flashSWF(offset: 0x200, size: Int64(swfPayload.count)))
+
+        // 4. Valid ZIP with a 20 KiB EOCD comment (> libarchive's 16 KiB seekable window) succeeds via ParallelZipExtractor.
+        let zipRoot = try TemporaryGameRoot(name: "long-comment-zip")
+        defer { zipRoot.remove() }
+        let body = Data("hello flash".utf8)
+        let crc = UInt32(0x98F3_5FC5) // crc32("hello flash")
+        let name = Data("hello.txt".utf8)
+        var zip = Data()
+        func append16(_ v: UInt16) { withUnsafeBytes(of: v.littleEndian) { zip.append(contentsOf: $0) } }
+        func append32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { zip.append(contentsOf: $0) } }
+        // Local file header (stored)
+        append32(0x0403_4B50); append16(20); append16(0x0800); append16(0); append16(0); append16(0)
+        append32(crc); append32(UInt32(body.count)); append32(UInt32(body.count))
+        append16(UInt16(name.count)); append16(0); zip.append(name); zip.append(body)
+        let cdOffset = UInt32(zip.count)
+        // Central directory entry
+        append32(0x0201_4B50); append16(20); append16(20); append16(0x0800); append16(0); append16(0); append16(0)
+        append32(crc); append32(UInt32(body.count)); append32(UInt32(body.count))
+        append16(UInt16(name.count)); append16(0); append16(0); append16(0); append16(0); append32(0); append32(0)
+        zip.append(name)
+        let cdSize = UInt32(zip.count) - cdOffset
+        let comment = Data(repeating: 0x20, count: 20_000)
+        // EOCD with 20 KiB comment
+        append32(0x0605_4B50); append16(0); append16(0); append16(1); append16(1)
+        append32(cdSize); append32(cdOffset); append16(UInt16(comment.count)); zip.append(comment)
+
+        let longCommentURL = try zipRoot.file("long-comment.zip", zip)
+        let pre = try extractor.preflight(longCommentURL)
+        #expect(pre.entries == 1)
+        #expect(pre.declaredBytes == Int64(body.count))
+        let outDir = zipRoot.url.appending(path: "out")
+        let totals = try extractor.extract(longCommentURL, to: outDir)
+        #expect(totals.writtenBytes == Int64(body.count))
+
+        // 5. Truncated ZIP (cut off before entry body completes) throws ExtractionError.entry cleanly.
+        let truncatedURL = try zipRoot.file("truncated.zip", zip.prefix(35))
+        #expect { try extractor.preflight(truncatedURL) } throws: { error in
+            if case .entry = error as? ExtractionError { return true }
+            return false
+        }
+    }
 }

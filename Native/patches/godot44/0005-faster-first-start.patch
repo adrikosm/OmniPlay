@@ -1,0 +1,279 @@
+diff --git a/drivers/metal/metal_objects.h b/drivers/metal/metal_objects.h
+index 67bb15a..55e3516 100644
+--- a/drivers/metal/metal_objects.h
++++ b/drivers/metal/metal_objects.h
+@@ -63,6 +63,7 @@
+ #import <QuartzCore/CAMetalLayer.h>
+ #import <simd/simd.h>
+ #import <zlib.h>
++#import <functional>
+ #import <initializer_list>
+ #import <optional>
+ 
+@@ -884,6 +885,15 @@ public:
+ 
+ 	MDRenderShader *shader = nil;
+ 
++	std::function<id<MTLRenderPipelineState>()> make; // until the first use
++	id<MTLRenderPipelineState> get_state() {
++		if (make) {
++			state = make();
++			make = nullptr;
++		}
++		return state;
++	}
++
+ 	MDRenderPipeline() :
+ 			MDPipeline(MDPipelineType::Render) {}
+ 	~MDRenderPipeline() final = default;
+@@ -898,6 +908,15 @@ public:
+ 
+ 	MDComputeShader *shader = nil;
+ 
++	std::function<id<MTLComputePipelineState>()> make; // until the first use
++	id<MTLComputePipelineState> get_state() {
++		if (make) {
++			state = make();
++			make = nullptr;
++		}
++		return state;
++	}
++
+ 	explicit MDComputePipeline(id<MTLComputePipelineState> p_state) :
+ 			MDPipeline(MDPipelineType::Compute), state(p_state) {}
+ 	~MDComputePipeline() final = default;
+diff --git a/drivers/metal/metal_objects.mm b/drivers/metal/metal_objects.mm
+index cc08e04..b777107 100644
+--- a/drivers/metal/metal_objects.mm
++++ b/drivers/metal/metal_objects.mm
+@@ -161,7 +161,9 @@
+ 
+ 		compute.pipeline = (MDComputePipeline *)p;
+ 		compute.encoder = commandBuffer.computeCommandEncoder;
+-		[compute.encoder setComputePipelineState:compute.pipeline->state];
++		if (id<MTLComputePipelineState> state = compute.pipeline->get_state()) {
++			[compute.encoder setComputePipelineState:state];
++		}
+ 	}
+ }
+ 
+@@ -732,6 +734,7 @@
+ 		uint32_t p_first_instance) {
+ 	DEV_ASSERT(type == MDCommandBufferStateType::Render);
+ 	ERR_FAIL_NULL_MSG(render.pipeline, "No pipeline set for render command buffer.");
++	ERR_FAIL_COND(render.pipeline->get_state() == nil);
+ 
+ 	_render_set_dirty_state();
+ 
+@@ -789,6 +792,7 @@
+ 		uint32_t p_first_instance) {
+ 	DEV_ASSERT(type == MDCommandBufferStateType::Render);
+ 	ERR_FAIL_NULL_MSG(render.pipeline, "No pipeline set for render command buffer.");
++	ERR_FAIL_COND(render.pipeline->get_state() == nil);
+ 
+ 	_render_set_dirty_state();
+ 
+@@ -815,6 +819,7 @@
+ void MDCommandBuffer::render_draw_indexed_indirect(RDD::BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
+ 	DEV_ASSERT(type == MDCommandBufferStateType::Render);
+ 	ERR_FAIL_NULL_MSG(render.pipeline, "No pipeline set for render command buffer.");
++	ERR_FAIL_COND(render.pipeline->get_state() == nil);
+ 
+ 	_render_set_dirty_state();
+ 
+@@ -841,6 +846,7 @@
+ void MDCommandBuffer::render_draw_indirect(RDD::BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
+ 	DEV_ASSERT(type == MDCommandBufferStateType::Render);
+ 	ERR_FAIL_NULL_MSG(render.pipeline, "No pipeline set for render command buffer.");
++	ERR_FAIL_COND(render.pipeline->get_state() == nil);
+ 
+ 	_render_set_dirty_state();
+ 
+@@ -973,6 +979,8 @@
+ void MDCommandBuffer::compute_dispatch(uint32_t p_x_groups, uint32_t p_y_groups, uint32_t p_z_groups) {
+ 	DEV_ASSERT(type == MDCommandBufferStateType::Compute);
+ 
++	ERR_FAIL_COND(compute.pipeline->state == nil);
++
+ 	MTLRegion region = MTLRegionMake3D(0, 0, 0, p_x_groups, p_y_groups, p_z_groups);
+ 
+ 	id<MTLComputeCommandEncoder> enc = compute.encoder;
+@@ -982,6 +990,8 @@
+ void MDCommandBuffer::compute_dispatch_indirect(RDD::BufferID p_indirect_buffer, uint64_t p_offset) {
+ 	DEV_ASSERT(type == MDCommandBufferStateType::Compute);
+ 
++	ERR_FAIL_COND(compute.pipeline->state == nil);
++
+ 	id<MTLBuffer> indirectBuffer = rid::get(p_indirect_buffer);
+ 
+ 	id<MTLComputeCommandEncoder> enc = compute.encoder;
+diff --git a/drivers/metal/rendering_device_driver_metal.h b/drivers/metal/rendering_device_driver_metal.h
+index 5ac1bab..5ccc3ca 100644
+--- a/drivers/metal/rendering_device_driver_metal.h
++++ b/drivers/metal/rendering_device_driver_metal.h
+@@ -382,6 +382,7 @@ public:
+ 	// ----- PIPELINE -----
+ 
+ 	virtual PipelineID compute_pipeline_create(ShaderID p_shader, VectorView<PipelineSpecializationConstant> p_specialization_constants) override final;
++	PipelineID _compute_pipeline_create_now(ShaderID p_shader, VectorView<PipelineSpecializationConstant> p_specialization_constants);
+ 
+ #pragma mark - Queries
+ 
+diff --git a/drivers/metal/rendering_device_driver_metal.mm b/drivers/metal/rendering_device_driver_metal.mm
+index 5cf3dab..b78c33d 100644
+--- a/drivers/metal/rendering_device_driver_metal.mm
++++ b/drivers/metal/rendering_device_driver_metal.mm
+@@ -55,6 +55,7 @@
+ 
+ #import "core/io/compression.h"
+ #import "core/io/marshalls.h"
++#import "core/os/thread.h"
+ #import "core/string/ustring.h"
+ #import "core/templates/hash_map.h"
+ 
+@@ -3652,35 +3653,46 @@ bool isArrayTexture(MTLTextureType p_type) {
+ 		pipeline->raster_state.stencil.enabled = true;
+ 	}
+ 
+-	if (shader->vert != nil) {
+-		Result<id<MTLFunction>> function_or_err = _create_function(shader->vert, @"main0", p_specialization_constants);
+-		ERR_FAIL_COND_V(std::holds_alternative<Error>(function_or_err), PipelineID());
+-		desc.vertexFunction = std::get<id<MTLFunction>>(function_or_err);
++	// OmniPlay: see compute_pipeline_create.
++	LocalVector<PipelineSpecializationConstant> constants;
++	for (uint32_t i = 0; i < p_specialization_constants.size(); i++) {
++		constants.push_back(p_specialization_constants[i]);
+ 	}
++	pipeline->shader = shader;
++	pipeline->make = [this, shader, desc, constants]() -> id<MTLRenderPipelineState> {
++		VectorView<PipelineSpecializationConstant> constants_view = constants;
++		if (shader->vert != nil) {
++			Result<id<MTLFunction>> function_or_err = _create_function(shader->vert, @"main0", constants_view);
++			ERR_FAIL_COND_V(std::holds_alternative<Error>(function_or_err), nil);
++			desc.vertexFunction = std::get<id<MTLFunction>>(function_or_err);
++		}
+ 
+-	if (shader->frag != nil) {
+-		Result<id<MTLFunction>> function_or_err = _create_function(shader->frag, @"main0", p_specialization_constants);
+-		ERR_FAIL_COND_V(std::holds_alternative<Error>(function_or_err), PipelineID());
+-		desc.fragmentFunction = std::get<id<MTLFunction>>(function_or_err);
+-	}
++		if (shader->frag != nil) {
++			Result<id<MTLFunction>> function_or_err = _create_function(shader->frag, @"main0", constants_view);
++			ERR_FAIL_COND_V(std::holds_alternative<Error>(function_or_err), nil);
++			desc.fragmentFunction = std::get<id<MTLFunction>>(function_or_err);
++		}
+ 
+-	if (archive) {
+-		desc.binaryArchives = @[ archive ];
+-	}
++		if (archive) {
++			desc.binaryArchives = @[ archive ];
++		}
+ 
+-	NSError *error = nil;
+-	pipeline->state = [device newRenderPipelineStateWithDescriptor:desc
+-															 error:&error];
+-	pipeline->shader = shader;
++		NSError *error = nil;
++		id<MTLRenderPipelineState> state = [device newRenderPipelineStateWithDescriptor:desc error:&error];
+ 
+-	ERR_FAIL_COND_V_MSG(error != nil, PipelineID(), ([NSString stringWithFormat:@"error creating pipeline: %@", error.localizedDescription].UTF8String));
++		ERR_FAIL_COND_V_MSG(error != nil, nil, ([NSString stringWithFormat:@"error creating pipeline: %@", error.localizedDescription].UTF8String));
+ 
+-	if (archive) {
+-		if ([archive addRenderPipelineFunctionsWithDescriptor:desc error:&error]) {
+-			archive_count += 1;
+-		} else {
+-			print_error(error.localizedDescription.UTF8String);
++		if (archive) {
++			if ([archive addRenderPipelineFunctionsWithDescriptor:desc error:&error]) {
++				archive_count += 1;
++			} else {
++				print_error(error.localizedDescription.UTF8String);
++			}
+ 		}
++		return state;
++	};
++	if (!Thread::is_main_thread()) {
++		ERR_FAIL_COND_V(pipeline->get_state() == nil, PipelineID());
+ 	}
+ 
+ 	return PipelineID(pipeline);
+@@ -3717,7 +3729,32 @@ bool isArrayTexture(MTLTextureType p_type) {
+ 
+ // ----- PIPELINE -----
+ 
++// OmniPlay: the renderers create some hundred pipelines at start-up (particles, sky, blurs, every kind of blit), one
++// after another on the main thread, and a game uses few of them. Compiling each when it is first bound takes most of
++// the first launch's wait away. What a worker thread creates is compiled there and then: that is how Godot keeps
++// compiling out of a frame.
+ RDD::PipelineID RenderingDeviceDriverMetal::compute_pipeline_create(ShaderID p_shader, VectorView<PipelineSpecializationConstant> p_specialization_constants) {
++	if (!Thread::is_main_thread()) {
++		return _compute_pipeline_create_now(p_shader, p_specialization_constants);
++	}
++	MDComputeShader *shader = (MDComputeShader *)(p_shader.id);
++	LocalVector<PipelineSpecializationConstant> constants;
++	for (uint32_t i = 0; i < p_specialization_constants.size(); i++) {
++		constants.push_back(p_specialization_constants[i]);
++	}
++	MDComputePipeline *pipeline = new MDComputePipeline(nil);
++	pipeline->compute_state.local = shader->local;
++	pipeline->shader = shader;
++	pipeline->make = [this, p_shader, constants]() {
++		MDComputePipeline *made = (MDComputePipeline *)_compute_pipeline_create_now(p_shader, constants).id;
++		id<MTLComputePipelineState> state = made ? made->state : nil;
++		delete made;
++		return state;
++	};
++	return PipelineID(pipeline);
++}
++
++RDD::PipelineID RenderingDeviceDriverMetal::_compute_pipeline_create_now(ShaderID p_shader, VectorView<PipelineSpecializationConstant> p_specialization_constants) {
+ 	MDComputeShader *shader = (MDComputeShader *)(p_shader.id);
+ 
+ 	os_signpost_id_t reflect_id = os_signpost_id_make_with_pointer(LOG_INTERVALS, shader);
+@@ -3892,11 +3929,11 @@ bool isArrayTexture(MTLTextureType p_type) {
+ 		}
+ 		case DRIVER_RESOURCE_COMPUTE_PIPELINE: {
+ 			MDComputePipeline *pipeline = (MDComputePipeline *)(p_driver_id.id);
+-			return (uint64_t)(uintptr_t)(__bridge void *)pipeline->state;
++			return (uint64_t)(uintptr_t)(__bridge void *)pipeline->get_state();
+ 		}
+ 		case DRIVER_RESOURCE_RENDER_PIPELINE: {
+ 			MDRenderPipeline *pipeline = (MDRenderPipeline *)(p_driver_id.id);
+-			return (uint64_t)(uintptr_t)(__bridge void *)pipeline->state;
++			return (uint64_t)(uintptr_t)(__bridge void *)pipeline->get_state();
+ 		}
+ 		default: {
+ 			return 0;
+diff --git a/servers/rendering/renderer_rd/renderer_canvas_render_rd.cpp b/servers/rendering/renderer_rd/renderer_canvas_render_rd.cpp
+index eebc635..7bbf3a5 100644
+--- a/servers/rendering/renderer_rd/renderer_canvas_render_rd.cpp
++++ b/servers/rendering/renderer_rd/renderer_canvas_render_rd.cpp
+@@ -2243,6 +2243,25 @@ void RendererCanvasRenderRD::_render_batch_items(RenderTarget p_to_render_target
+ 
+ 	RD::FramebufferFormatID fb_format = RD::get_singleton()->framebuffer_get_format(framebuffer);
+ 
++	// OmniPlay: below, each batch waits for its pipeline, so a scene's shaders compile one after another the first time.
++	// Ask for all of them first (pictures only, which is where games put their shaders) and they compile side by side.
++	for (uint32_t i = 0; i <= state.current_batch_index; i++) {
++		const Batch *batch = &state.canvas_instance_batches[i];
++		if (batch->instance_count == 0 || batch->material_data == nullptr || (batch->command_type != Item::Command::TYPE_RECT && batch->command_type != Item::Command::TYPE_NINEPATCH)) {
++			continue;
++		}
++		CanvasShaderData *shader_data = batch->material_data->shader_data;
++		if (shader_data->version.is_valid() && shader_data->is_valid()) {
++			PipelineKey key; // as in _render_batch
++			key.framebuffer_format_id = fb_format;
++			key.variant = batch->shader_variant;
++			key.render_primitive = batch->render_primitive;
++			key.shader_specialization.use_lighting = batch->use_lighting;
++			key.lcd_blend = batch->has_blend;
++			shader_data->pipeline_hash_map.compile_pipeline(key, key.hash(), RS::PIPELINE_SOURCE_CANVAS, true);
++		}
++	}
++
+ 	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(framebuffer, clear ? RD::DRAW_CLEAR_COLOR_0 : RD::DRAW_DEFAULT_ALL, clear_colors, 1.0f, 0, Rect2(), RDD::BreadcrumbMarker::UI_PASS);
+ 
+ 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, fb_uniform_set, BASE_UNIFORM_SET);

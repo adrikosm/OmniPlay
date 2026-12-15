@@ -169,33 +169,36 @@ extension AppModel {
         }
     }
 
-    /// What Diagnostics lists per game: each conversion, done or failed, with its size.
+    /// What Diagnostics lists per game: each conversion, done or failed, with its size. Runs off the main actor.
     private func recordMediaJobs(_ plan: MediaPreparation.Plan, game: GameID, generated: URL) {
         guard let store else { return }
-        let existing = Dictionary(
-            ((try? store.fetchAll(MediaJobRecord.self, game: game)) ?? []).map { ($0.inputRel, $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
-        for c in plan.conversions {
-            var record = existing[c.source] ?? MediaJobRecord(
-                gameId: game,
-                inputRel: c.source,
-                outputRel: c.output,
-                sourceCodec: MediaRules.pathExtension(c.source),
-                targetCodec: c.target.rawValue,
-                targetRuntime: plan.engine.rawValue,
-                reason: "\(plan.engine.rawValue) cannot play .\(MediaRules.pathExtension(c.source))",
-                state: "pending"
+        Task.detached(priority: .utility) {
+            let existing = Dictionary(
+                ((try? store.fetchAll(MediaJobRecord.self, game: game)) ?? []).map { ($0.inputRel, $0) },
+                uniquingKeysWith: { first, _ in first }
             )
-            let exists = FileManager.default.fileExists(atPath: generated.appending(path: c.output).path(percentEncoded: false))
-            record.state = plan.failed[c.source] != nil ? "failed" : exists ? "done" : "pending"
-            record.error = plan.failed[c.source]
-            record.progress = record.state == "done" ? 1 : 0
-            record.bytesOut = Int64((try? generated.appending(path: c.output).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-            if record.id == nil {
-                _ = try? store.insert(record)
-            } else {
-                try? store.update(record)
+            for c in plan.conversions {
+                var record = existing[c.source] ?? MediaJobRecord(
+                    gameId: game,
+                    inputRel: c.source,
+                    outputRel: c.output,
+                    sourceCodec: MediaRules.pathExtension(c.source),
+                    targetCodec: c.target.rawValue,
+                    targetRuntime: plan.engine.rawValue,
+                    reason: "\(plan.engine.rawValue) cannot play .\(MediaRules.pathExtension(c.source))",
+                    state: "pending"
+                )
+                let outputURL = generated.appending(path: c.output)
+                let exists = FileManager.default.fileExists(atPath: outputURL.path(percentEncoded: false))
+                record.state = plan.failed[c.source] != nil ? "failed" : exists ? "done" : "pending"
+                record.error = plan.failed[c.source]
+                record.progress = record.state == "done" ? 1 : 0
+                record.bytesOut = Int64((try? outputURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+                if record.id == nil {
+                    _ = try? store.insert(record)
+                } else {
+                    try? store.update(record)
+                }
             }
         }
     }

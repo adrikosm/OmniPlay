@@ -33,6 +33,7 @@ public struct CabExtractor: Sendable {
         let validator = EntryValidator(limits: limits)
         let sink = try StreamingSink(
             label: "cabinet",
+            destination: destination,
             validator: validator,
             sourceBytes: Int64(url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0),
             progress: progress
@@ -44,7 +45,7 @@ public struct CabExtractor: Sendable {
             case let .reject(error): throw error
             case .skip: continue
             case let .extract(relative):
-                let target = try StreamingSink.target(relative, in: destination)
+                let target = try sink.target(relative)
                 if sink.skipsDuplicate(target, declaredSize: header.declaredSize) {
                     continue
                 }

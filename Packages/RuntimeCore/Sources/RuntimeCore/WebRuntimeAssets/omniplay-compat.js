@@ -71,9 +71,12 @@
       try { if (bitmap && bitmap.__baseTexture) bitmap.__baseTexture.dispose(); } catch (_) {}
     };
     const releasePrivateBitmap = (bitmap) => {
-      if (!bitmap || bitmap._url) return;
+      if (!bitmap || bitmap._url || bitmap._image) return;
       if ((bitmap.width || 0) * (bitmap.height || 0) <= 4) return;
-      try { if (bitmap.__baseTexture) bitmap.__baseTexture.destroy(); } catch (_) {}
+      try {
+        const bt = bitmap.__baseTexture;
+        if (bt) { bt.destroy(); bt.hasLoaded = false; }
+      } catch (_) {}
       try { if (bitmap.__canvas) { bitmap.__canvas.width = 0; bitmap.__canvas.height = 0; } } catch (_) {}
       bitmap.__baseTexture = null;
       bitmap.__canvas = null;
@@ -100,9 +103,9 @@
       };
     }
 
-    // Walk a terminated scene's display tree before YEP_CoreEngine's clearChildren() detaches it, then release
-    // scene-owned private canvases (Window.contents, HUD layers, battle gauges) once terminate() finishes.
-    const collectPrivate = (root, cached, out) => {
+    // Walk the outgoing scene before YEP_CoreEngine's clearChildren() detaches it, then release its private canvases
+    // only after SceneManager.changeScene completes (after subclass terminate() / snapForBackground() and new scene create()).
+    const collectPrivate = (root, out) => {
       const seen = new Set();
       const stack = [root];
       while (stack.length) {
@@ -111,7 +114,7 @@
         seen.add(node);
         for (const prop of ["bitmap", "_bitmap", "contents"]) {
           const b = node[prop];
-          if (b instanceof B && !b._url && !cached.has(b) && b !== window.SceneManager?._backgroundBitmap) out.add(b);
+          if (b instanceof B && !b._url && !b._image) out.add(b);
         }
         if (Array.isArray(node.children)) {
           for (let i = 0; i < node.children.length; i++) stack.push(node.children[i]);
@@ -119,30 +122,49 @@
       }
     };
     const hookScene = () => {
-      if (window.Scene_Base && !Scene_Base.prototype.__omniplayTerminate && typeof Scene_Base.prototype.terminate === "function") {
-        Scene_Base.prototype.__omniplayTerminate = true;
-        const origTerm = Scene_Base.prototype.terminate;
-        Scene_Base.prototype.terminate = function () {
-          const cached = new Set();
-          const items = IM._imageCache && IM._imageCache._items;
-          if (items) for (const k of Object.keys(items)) if (items[k] && items[k].bitmap) cached.add(items[k].bitmap);
+      const S = window.SceneManager;
+      if (S && !S.__omniplayChange && typeof S.changeScene === "function") {
+        S.__omniplayChange = true;
+        const origChange = S.changeScene;
+        S.changeScene = function () {
+          const prev = this._scene;
+          const willChange = Boolean(prev && this.isSceneChanging?.() && !this.isCurrentSceneBusy?.());
           const dead = new Set();
-          try { collectPrivate(this, cached, dead); } catch (_) {}
-          try { origTerm.call(this); } finally {
-            for (const b of dead) releasePrivateBitmap(b);
-            if (window.Graphics && typeof Graphics.callGC === "function") {
-              try { Graphics.callGC(); } catch (_) {}
+          if (willChange) {
+            try { collectPrivate(prev, dead); } catch (_) {}
+          }
+          try {
+            return origChange.call(this);
+          } finally {
+            if (willChange && this._scene !== prev && dead.size) {
+              const keep = new Set();
+              const items = IM._imageCache && IM._imageCache._items;
+              if (items) for (const k of Object.keys(items)) if (items[k] && items[k].bitmap) keep.add(items[k].bitmap);
+              if (this._backgroundBitmap) keep.add(this._backgroundBitmap);
+              if (this._scene) {
+                try { collectPrivate(this._scene, keep); } catch (_) {}
+              }
+              for (const b of dead) if (!keep.has(b)) releasePrivateBitmap(b);
+              if (window.Graphics && typeof Graphics.callGC === "function") {
+                try { Graphics.callGC(); } catch (_) {}
+              }
             }
           }
         };
       }
-      if (window.SceneManager && !SceneManager.__omniplaySnap && typeof SceneManager.snapForBackground === "function") {
-        SceneManager.__omniplaySnap = true;
-        const origSnap = SceneManager.snapForBackground;
-        SceneManager.snapForBackground = function () {
+      if (S && !S.__omniplaySnap && typeof S.snapForBackground === "function") {
+        S.__omniplaySnap = true;
+        const origSnap = S.snapForBackground;
+        S.snapForBackground = function () {
           const prev = this._backgroundBitmap;
           origSnap.call(this);
-          if (prev && prev !== this._backgroundBitmap) releasePrivateBitmap(prev);
+          if (prev && prev !== this._backgroundBitmap) {
+            const live = new Set();
+            if (this._scene) {
+              try { collectPrivate(this._scene, live); } catch (_) {}
+            }
+            if (!live.has(prev)) releasePrivateBitmap(prev);
+          }
         };
       }
     };
@@ -229,6 +251,9 @@
     if (typeof S._currentTime !== "number") { S._currentTime = S._getTimeInMsWithoutMobileSafari(); S._accumulator = 0; }
   };
 
+  const signalQuit = () => { try { document.dispatchEvent(new Event("omniplay:quit")); } catch (_) {} };
+  try { window.close = signalQuit; } catch (_) {}
+
   const patch = () => {
     patchTyrano();
     if (typeof Utils !== "undefined") {
@@ -240,7 +265,14 @@
       const orig = Graphics.canPlayVideoType.bind(Graphics);
       Graphics.canPlayVideoType = (t) => !/webm/i.test(t) && orig(t);
     }
-    if (profile.isGameActivePatch && typeof SceneManager !== "undefined") SceneManager.isGameActive = () => true;
+    if (typeof SceneManager !== "undefined") {
+      if (profile.isGameActivePatch) SceneManager.isGameActive = () => true;
+      if (!SceneManager.__omniplayQuit && typeof SceneManager.terminate === "function") {
+        SceneManager.__omniplayQuit = true;
+        const origTerminate = SceneManager.terminate;
+        SceneManager.terminate = function () { try { origTerminate.call(this); } catch (_) {} signalQuit(); };
+      }
+    }
     if (profile.audioFileExtOgg && typeof AudioManager !== "undefined") AudioManager.audioFileExt = () => ".ogg";
     installImageCache();
     installMVMemory();
@@ -260,7 +292,7 @@
   };
   const timer = setInterval(() => { patch(); if (done() || ++tries > 600) clearInterval(timer); }, 50);
   document.addEventListener("DOMContentLoaded", patch);
-  window.addEventListener("load", patch);
+  window.addEventListener("load", () => { patch(); setTimeout(() => clearInterval(timer), 2000); });
   // An MV game that asks for the canvas renderer (Community_Basic's renderingMode) draws every sprite on the CPU and
   // crawls on a phone. Plugins set that choice while loading, so it is replaced once they all have, before MV boots.
   window.addEventListener("load", () => {

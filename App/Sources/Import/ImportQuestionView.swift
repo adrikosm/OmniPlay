@@ -106,7 +106,7 @@ struct ImportQuestionView: View {
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text([installed ?? "Version unknown", game.map { Self.size($0.installBytes) }].compactMap(\.self).joined(separator: " · "))
-                        .font(Theme.mono).foregroundStyle(Theme.textPrimary)
+                        .font(.subheadline.weight(.medium).monospacedDigit()).foregroundStyle(Theme.textPrimary)
                     Group {
                         if let played = game?.lastPlayedAt {
                             Text("Played \(played, format: .relative(presentation: .named)) · \(saves) save\(saves == 1 ? "" : "s")")
@@ -120,7 +120,7 @@ struct ImportQuestionView: View {
         }
         let file = VStack(alignment: .leading, spacing: Theme.s2) {
             Text("This file").font(.caption.weight(.semibold)).foregroundStyle(Theme.textSecondary)
-            Text("\(incoming ?? "Version unknown") · \(Self.size(bytes))").font(Theme.mono).foregroundStyle(Theme.textPrimary)
+            Text("\(incoming ?? "Version unknown") · \(Self.size(bytes))").font(.subheadline.weight(.medium).monospacedDigit()).foregroundStyle(Theme.textPrimary)
             Text(fileName).font(Theme.mono).foregroundStyle(Theme.textSecondary).lineLimit(1).truncationMode(.middle)
         }
         return ViewThatFits(in: .horizontal) {

@@ -12,50 +12,60 @@ extension AppModel {
     /// Closes the session records of sessions that ended without teardown and names their games once. Their logs
     /// stay, marked by the tombstone, and MetricKit's crash report attaches there when it arrives.
     func reportUnfinishedSessions() {
-        var titles: [String] = []
-        for leftover in SessionMarker.consumeLeftovers(logsRoot: paths.logsRoot()) {
-            OPLog.log(
-                .crash,
-                .error,
-                "previous session ended without teardown: \(paths.stored(leftover.directory))",
-                session: HostSession.shared.sessionID
-            )
-            if let id = leftover.session, let record = try? store?.sessions.fetch(id: id), record.teardownVerdict == nil {
-                try? store?.sessions.end(
-                    id: id,
-                    verdict: "endedUnexpectedly",
-                    grade: nil,
-                    peakFootprint: nil,
-                    notes: "no teardown; found at the next launch"
+        let paths = paths
+        let store = store
+        let hostSessionID = HostSession.shared.sessionID
+        let hostDirectory = HostSession.shared.directory
+        Task.detached(priority: .utility) { [weak self] in
+            var titles: [String] = []
+            var foundCrash: String?
+            for leftover in SessionMarker.consumeLeftovers(logsRoot: paths.logsRoot()) {
+                OPLog.log(
+                    .crash,
+                    .error,
+                    "previous session ended without teardown: \(paths.stored(leftover.directory))",
+                    session: hostSessionID
                 )
+                if let id = leftover.session, let record = try? store?.sessions.fetch(id: id), record.teardownVerdict == nil {
+                    try? store?.sessions.end(
+                        id: id,
+                        verdict: "endedUnexpectedly",
+                        grade: nil,
+                        peakFootprint: nil,
+                        notes: "no teardown; found at the next launch"
+                    )
+                }
+                if let game = leftover.game, let title = try? store?.games.fetch(id: game)?.title {
+                    titles.append(title)
+                }
+                if let report = CrashGuard.lastReport(in: leftover.directory) {
+                    foundCrash = report.what
+                }
             }
-            if let game = leftover.game, let title = try? store?.games.fetch(id: game)?.title {
-                titles.append(title)
+            if titles.isEmpty, let report = Self.previousHostCrash(paths: paths, hostSessionID: hostSessionID, hostDirectory: hostDirectory) {
+                foundCrash = report
             }
-            if let report = CrashGuard.lastReport(in: leftover.directory) {
-                lastCrash = report.what
+            #if DEBUG
+                if DebugLaunch.openFirstGame {
+                    return
+                }
+            #endif
+            let finalTitles = titles
+            let finalCrash = foundCrash
+            await MainActor.run { [weak self] in
+                if let finalCrash { self?.lastCrash = finalCrash }
+                if !finalTitles.isEmpty { self?.unexpectedEnds = finalTitles }
             }
         }
-        // A crash outside any game leaves its report with the host log of the launch it ended.
-        if titles.isEmpty, let report = previousHostCrash() {
-            lastCrash = report
-        }
-        #if DEBUG
-            // Scripted launches open a game straight away; the alert would take the player screen down with it.
-            if DebugLaunch.openFirstGame {
-                return
-            }
-        #endif
-        unexpectedEnds = titles
     }
 
     /// The cause of a crash that closed OmniPlay outside a game in an earlier launch, reported once.
-    private func previousHostCrash() -> String? {
+    private nonisolated static func previousHostCrash(paths: AppPaths, hostSessionID: SessionID, hostDirectory: URL) -> String? {
         let fm = FileManager.default
-        let hostLogs = paths.logs(game: nil, session: HostSession.shared.sessionID.rawValue).deletingLastPathComponent()
+        let hostLogs = paths.logs(game: nil, session: hostSessionID.rawValue).deletingLastPathComponent()
         let launches = (try? fm.contentsOfDirectory(at: hostLogs, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
         var newest: (date: Date, what: String)?
-        for launch in launches where launch != HostSession.shared.directory {
+        for launch in launches where launch != hostDirectory {
             let seen = launch.appending(path: ".crash-reported")
             guard !fm.fileExists(atPath: seen.path(percentEncoded: false)),
                   let report = CrashGuard.lastReport(in: launch) else { continue }
@@ -64,7 +74,7 @@ extension AppModel {
             if report.closedApp, date > newest?.date ?? .distantPast {
                 newest = (date, report.what)
                 // Export diagnostics bundles this launch's folder; the report travels with it.
-                let copy = HostSession.shared.directory.appending(path: "previous-crash.txt")
+                let copy = hostDirectory.appending(path: "previous-crash.txt")
                 try? fm.removeItem(at: copy)
                 try? fm.copyItem(at: launch.appending(path: CrashGuard.reportName), to: copy)
             }

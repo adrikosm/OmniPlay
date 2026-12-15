@@ -91,7 +91,11 @@ final class ImportsModel {
     }
 
     func enqueue(_ url: URL, options: ImportPipeline.Options = .init()) async {
+        let accessed = url.startAccessingSecurityScopedResource()
         let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+        if accessed {
+            url.stopAccessingSecurityScopedResource()
+        }
         let source: ImportSource = isDirectory ? .folder(url) : .file(url)
         let pipeline = pipeline
         let answers = ImportAnswers()

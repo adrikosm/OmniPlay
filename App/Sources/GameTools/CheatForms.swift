@@ -128,7 +128,7 @@ struct ValueForm: View {
             }
         }
         .task(id: target) { await read() }
-        .animation(Theme.snap, value: value)
+        .keyboardDoneToolbar { commit() }
     }
 
     private func commit() {

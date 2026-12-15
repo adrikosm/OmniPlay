@@ -2,7 +2,7 @@ import Foundation
 import GameCore
 
 public enum ContainerKind: String, Sendable, Hashable, CaseIterable {
-    case folder, zip, sevenZip, rar4, rar5, tar, gzip, xz, zstd, cab, pe, asar, godotPack, unknown
+    case folder, zip, sevenZip, rar4, rar5, tar, gzip, xz, zstd, cab, pe, asar, godotPack, swf, unknown
 }
 
 /// Identifies the input by bytes, never by extension. Reads at most 64 KiB.
@@ -39,6 +39,9 @@ public enum ContainerSniffer {
         if isASAR(h) {
             return .asar
         }
+        if isSWF(h) {
+            return .swf
+        }
         return .unknown
     }
 
@@ -58,6 +61,19 @@ public enum ContainerSniffer {
         guard h.count >= 24 else { return false }
         return h.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 0, as: UInt32.self) }.littleEndian == 4
             && matches(h, at: 16, Array("{\"files\"".utf8))
+    }
+
+    /// Adobe Flash SWF: `FWS` (uncompressed), `CWS` (zlib), or `ZWS` (LZMA) + version (1..64) + u32 LE length (≥ 8).
+    public static func isSWF(_ h: Data) -> Bool {
+        guard h.count >= 8 else { return false }
+        let b0 = h[h.startIndex]
+        guard (b0 == 0x46 || b0 == 0x43 || b0 == 0x5A),
+              h[h.startIndex + 1] == 0x57,
+              h[h.startIndex + 2] == 0x53 else { return false }
+        let version = h[h.startIndex + 3]
+        guard version >= 1, version <= 64 else { return false }
+        let length = h.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 4, as: UInt32.self) }.littleEndian
+        return length >= 8
     }
 
     /// The first eight bytes as hex, for the `unsupportedContainer` diagnostic.

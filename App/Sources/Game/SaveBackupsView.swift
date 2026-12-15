@@ -27,6 +27,7 @@ struct SaveBackupsView: View {
     @State var stores: [PersistentStoreInfo] = []
     @State var pendingReset: PersistentStoreInfo?
     @State var busy = false
+    @State var loaded = false
     @State var mirrorChanges = 0
     @State var copiedPath = false
 
@@ -42,7 +43,14 @@ struct SaveBackupsView: View {
             Split(spacing: Theme.s6, leadingWidth: 430) {
                 VStack(alignment: .leading, spacing: Theme.s4) {
                     GlassSection("Saves") {
-                        if slots.isEmpty {
+                        if !loaded {
+                            HStack(spacing: Theme.s2) {
+                                ProgressView().controlSize(.small)
+                                Text("Loading saves…").font(.footnote).foregroundStyle(Theme.textSecondary)
+                            }
+                            .padding(.horizontal, Theme.s4)
+                            .frame(maxWidth: .infinity, minHeight: Theme.rowHeight, alignment: .leading)
+                        } else if slots.isEmpty {
                             ListRow(title: hasSaves ? "Saved in the game's own data, below" : "Nothing saved yet", dimmed: true)
                         }
                         ForEach(slots) { slot in
@@ -75,7 +83,7 @@ struct SaveBackupsView: View {
                         footer: "Taken before every launch, change and restore. The newest few of each kind are kept, "
                             + "and manual ones and any that hold a deleted save always."
                     ) {
-                        if snapshots.isEmpty {
+                        if loaded, snapshots.isEmpty {
                             ListRow(title: "No snapshots yet", dimmed: true)
                         }
                         ForEach(snapshots, id: \.manifest.id) { snap in

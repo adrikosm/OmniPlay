@@ -43,7 +43,7 @@ extension LibraryContent {
             let counts = viewModel.collections.reduce(into: viewModel.counts) { $0[.collection($1.id)] = $1.games }
             ScrollView(.horizontal) {
                 GlassSegmentBar(
-                    items: [(LibraryFilter.all, "All"), (.favorites, "Favourites"), (.hidden, "Hidden")] + collections,
+                    items: [(LibraryFilter.all, "All"), (.favorites, "Favorites"), (.hidden, "Hidden")] + collections,
                     selection: Binding(get: { viewModel.filter }, set: { choose(filter: $0) }),
                     counts: counts
                 )
@@ -87,10 +87,6 @@ extension LibraryContent {
         let animation = Theme.motion(Theme.roll, reduce: reduceMotion)
         let roll = AnyTransition.push(from: forward ? .bottom : .top)
         return VStack(alignment: .leading, spacing: 0) {
-            Text(game.lastPlayedAt == nil ? "Start playing" : "Continue playing")
-                .font(.footnote.weight(.medium)).foregroundStyle(Theme.textSecondary)
-                .padding(.bottom, Theme.s3)
-                .rise(2)
             ZStack(alignment: .topLeading) {
                 Text(game.title)
                     .display(40)
@@ -123,7 +119,7 @@ extension LibraryContent {
                 }
                 .buttonStyle(.round(48))
                 .sensoryFeedback(.selection, trigger: game.favorite)
-                .accessibilityLabel(game.favorite ? "Remove from favourites" : "Add to favourites")
+                .accessibilityLabel(game.favorite ? "Remove from favorites" : "Add to favorites")
             }
             .padding(.top, Theme.s6)
             .rise(4)
@@ -148,36 +144,33 @@ extension LibraryContent {
         ScrollView(.horizontal) {
             LazyHStack(alignment: .top, spacing: 18) {
                 ForEach(Array(viewModel.games.enumerated()), id: \.element.id) { index, game in
-                    tile(game, index: index)
+                    tile(game, index: index, width: 130)
                 }
-                // Room after the last cover, so every game can reach the leading edge and be featured.
-                Color.clear.frame(width: max(0, shelfWidth - 148), height: 1)
             }
             .scrollTargetLayout()
+            .padding(.bottom, Theme.s2)
         }
+        .contentMargins(.trailing, max(0, shelfWidth - 148), for: .scrollContent)
         .scrollIndicators(.hidden)
         .scrollTargetBehavior(.viewAligned)
         .scrollPosition(id: featuredBinding, anchor: .leading)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { shelfWidth = $0 }
-        .frame(height: 226)
         .overlay(alignment: .bottomLeading) { errorLine }
     }
 
     /// Portrait: the same covers, three to a row, scrolling down with the page.
     var grid: some View {
-        let width = max(0, (shelfWidth - 2 * Theme.s3) / 3)
-        return VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Theme.s3, alignment: .top), count: 3), spacing: Theme.s6) {
                 ForEach(Array(viewModel.games.enumerated()), id: \.element.id) { index, game in
-                    tile(game, index: index, width: width)
+                    tile(game, index: index, width: nil)
                 }
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { shelfWidth = $0 }
             errorLine
         }
     }
 
-    func tile(_ game: GameRecord, index: Int, width: CGFloat = 130) -> some View {
+    func tile(_ game: GameRecord, index: Int, width: CGFloat? = 130) -> some View {
         NavigationLink(value: game) {
             ShelfCover(
                 game: game,
@@ -203,7 +196,7 @@ extension LibraryContent {
     }
 
     @ViewBuilder func menu(for game: GameRecord) -> some View {
-        Button(game.favorite ? "Remove from favourites" : "Add to favourites", systemImage: game.favorite ? "heart.slash" : "heart") {
+        Button(game.favorite ? "Remove from favorites" : "Add to favorites", systemImage: game.favorite ? "heart.slash" : "heart") {
             viewModel.setFavorite(game, !game.favorite)
         }
         Button(game.hidden ? "Show in library" : "Hide", systemImage: game.hidden ? "eye" : "eye.slash") {
@@ -281,7 +274,7 @@ extension LibraryContent {
 
     var emptyTitle: String {
         switch viewModel.filter {
-        case .favorites: "No favourites yet"
+        case .favorites: "No favorites yet"
         case .hidden: "No hidden games"
         case let .collection(id): "Nothing in \(viewModel.collections.first { $0.id == id }?.name ?? "this collection") yet"
         default: "Nothing here"

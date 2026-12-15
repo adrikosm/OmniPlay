@@ -1,7 +1,7 @@
 import GameCore
 
 public enum DetectorID: String, Codable, Sendable, CaseIterable, Hashable {
-    case rgss, rpgMakerMVMZ, mvmzPlugins, renpy, html5Web, rm2k3, godotPCK, scummvm, kirikiri, refusals
+    case rgss, rpgMakerMVMZ, mvmzPlugins, renpy, html5Web, rm2k3, godotPCK, scummvm, kirikiri, flash, refusals
     case versionBuckets, media, saveFamily, aggregate
 }
 

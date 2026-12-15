@@ -321,6 +321,9 @@ public actor RuntimeCoordinator {
         set(.failed(detail))
     }
 
+    /// Direct main-actor runtime reference for zero-hop input dispatch; cleared before teardown.
+    public var inputSink: (any GameRuntime)? { activeRuntime }
+
     public func send(_ event: GameInputEvent) async {
         guard activeSession != nil, !restartRequired else { return }
         await runtime?.send(event)

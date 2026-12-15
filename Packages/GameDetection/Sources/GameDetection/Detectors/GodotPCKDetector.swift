@@ -63,10 +63,23 @@ public struct GodotPCKDetector: Detector {
                 .fileMagic,
                 "The package directory is encrypted"
             )
+        } else if format >= 2, (try? Self.hasEncryptedEntries(handle: handle, packStart: offset, format: format)) == true {
+            r.partial.blockers.append(.encryptedPCK); r.add(
+                id,
+                .text(path: name, excerpt: "PACK_FILE_ENCRYPTED"),
+                0.95,
+                .fileMagic,
+                "Package entries are encrypted"
+            )
         }
         var names = Self.extensionNames(ctx, handle: handle, packStart: offset, format: format, encrypted: flags & 1 != 0)
+        // Godot 3 desktop GDNative libraries (.gdnlib) cannot run on iOS.
+        if major == 3 {
+            let gdnlibs = (ctx.glob("*.gdnlib", limit: 16) + ctx.glob("*/*.gdnlib", limit: 16)).map(\.realRel)
+            names.append(contentsOf: gdnlibs)
+        }
         // The 4.7 engine has spine-godot built in as a module, so Spine's extension is no blocker there.
-        // shortcut: assumes Spine 4.3 data (the module's runtime); an older export still fails to load its skeletons.
+        // shortcut: assumes Spine 4.3 data (the module's runtime); add Spine 4.2 compat if older Spine exports fail.
         let spine = major == 4 && names.contains { $0.contains("spine_godot") }
         names.removeAll { major == 4 && $0.contains("spine_godot") }
         if !names.isEmpty {
@@ -79,18 +92,27 @@ public struct GodotPCKDetector: Detector {
                 "Native GDExtension libraries: \(names.joined(separator: ", "))"
             )
         }
-        if !ctx.glob("data_*_windows_x86_64", limit: 1).isEmpty || !ctx.glob("*/*.dll", limit: 1).filter({ $0.key.contains("godotsharp") })
-            .isEmpty {
+        if !ctx.glob("data_*_windows_x86_64", limit: 1).isEmpty
+            || !ctx.glob("*/*.dll", limit: 64).filter({ $0.key.contains("godotsharp") }).isEmpty
+            || !ctx.glob("*.dll", limit: 64).filter({ $0.key.contains("godotsharp") }).isEmpty {
             r.partial.blockers.append(.csharpExport)
         }
         let (candidates, warning) = Self.candidates(major: Int(major), minor: Int(minor), raw: v.raw)
-        r.partial.runtimeCandidates = spine
-            ? [RuntimeCandidate(
-                runtime: .godot(bucket: .v47),
-                confidence: 0.9,
-                reason: "Spine animations need the 4.7 engine, which has Spine built in"
-            )]
-            : candidates
+        if spine {
+            let bytecodeV100 = (try? Self.firstGDCTokenizerVersion(handle: handle, packStart: offset, format: format)) == 100
+            if bytecodeV100, minor <= 4 {
+                r.partial.runtimeCandidates = [
+                    RuntimeCandidate(runtime: .godot(bucket: .v44), confidence: 0.85, reason: "Godot 4.4 matches GDScript bytecode v100"),
+                    RuntimeCandidate(runtime: .godot(bucket: .v47), confidence: 0.7, reason: "Godot 4.7 has Spine built in"),
+                ]
+            } else {
+                r.partial.runtimeCandidates = [
+                    RuntimeCandidate(runtime: .godot(bucket: .v47), confidence: 0.9, reason: "Spine animations use the Godot 4.7 engine"),
+                ]
+            }
+        } else {
+            r.partial.runtimeCandidates = candidates
+        }
         if let warning {
             r.partial.warnings.append(warning)
         }
@@ -135,7 +157,7 @@ public struct GodotPCKDetector: Detector {
         var list = [RuntimeCandidate(
             runtime: .godot(bucket: bucket),
             confidence: 0.9,
-            reason: "Godot \(major).\(minor) maps to the \(bucket.rawValue) engine bucket"
+            reason: "Godot \(major).\(minor) runs on Godot \(bucket.rawValue)"
         )]
         if bucket == .v44 {
             list.append(RuntimeCandidate(
@@ -313,5 +335,92 @@ public struct GodotPCKDetector: Detector {
             o += 4 + valueLength
         }
         return out
+    }
+
+    /// Scans the first 512 directory entries for per-file encryption (`flags & 1 != 0`).
+    static func hasEncryptedEntries(handle: FileHandle, packStart: Int64, format: UInt32) throws -> Bool {
+        guard format >= 2 else { return false }
+        func read(_ at: Int64, _ count: Int) throws -> Data? {
+            guard at >= 0, count >= 0 else { return nil }
+            try handle.seek(toOffset: UInt64(at))
+            let data = try handle.read(upToCount: count) ?? Data()
+            return data.count == count ? data : nil
+        }
+        func u32(_ d: Data, _ o: Int) -> Int { Int(d.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: o, as: UInt32.self) }.littleEndian) }
+        func u64(_ d: Data, _ o: Int) -> Int64 { Int64(bitPattern: d.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: o, as: UInt64.self) }.littleEndian) }
+        guard let head = try read(packStart, 128) else { return false }
+        var cursor: Int64
+        if format == 2 {
+            cursor = packStart + 32 + 64
+        } else {
+            let (at, overflow) = packStart.addingReportingOverflow(u64(head, 32))
+            guard !overflow else { return false }
+            cursor = at
+        }
+        guard let countData = try read(cursor, 4) else { return false }
+        let count = min(u32(countData, 0), 512)
+        cursor += 4
+        for _ in 0 ..< count {
+            guard let lenData = try read(cursor, 4) else { return false }
+            let length = u32(lenData, 0)
+            guard length > 0, length <= 4096 else { return false }
+            cursor += 4 + Int64(length)
+            guard let entry = try read(cursor, 36) else { return false }
+            cursor += 36
+            if u32(entry, 32) & 1 != 0 {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Reads the `GDSC` tokenizer version from the first `.gdc` bytecode entry (100 = 4.3/4.4, 101 = 4.5+).
+    static func firstGDCTokenizerVersion(handle: FileHandle, packStart: Int64, format: UInt32) throws -> Int? {
+        func read(_ at: Int64, _ count: Int) throws -> Data? {
+            guard at >= 0, count >= 0 else { return nil }
+            try handle.seek(toOffset: UInt64(at))
+            let data = try handle.read(upToCount: count) ?? Data()
+            return data.count == count ? data : nil
+        }
+        func u32(_ d: Data, _ o: Int) -> Int { Int(d.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: o, as: UInt32.self) }.littleEndian) }
+        func u64(_ d: Data, _ o: Int) -> Int64 { Int64(bitPattern: d.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: o, as: UInt64.self) }.littleEndian) }
+        guard let head = try read(packStart, 128) else { return nil }
+        var fileBase: Int64 = 0, cursor: Int64
+        switch format {
+        case 1: cursor = packStart + 20 + 64
+        case 2: fileBase = u64(head, 24); cursor = packStart + 32 + 64
+        default:
+            let (at, overflow) = packStart.addingReportingOverflow(u64(head, 32))
+            guard !overflow else { return nil }
+            fileBase = u64(head, 24); cursor = at
+        }
+        guard let countData = try read(cursor, 4) else { return nil }
+        let count = min(u32(countData, 0), 2000)
+        cursor += 4
+        let tail = format == 1 ? 32 : 36
+        var gdcOffset: Int64?, configOffset: Int64?
+        for _ in 0 ..< count where gdcOffset == nil || configOffset == nil {
+            guard let lenData = try read(cursor, 4) else { return nil }
+            let length = u32(lenData, 0)
+            guard length > 0, length <= 4096, let pathData = try read(cursor + 4, length) else { return nil }
+            cursor += 4 + Int64(length)
+            guard let entry = try read(cursor, tail) else { return nil }
+            cursor += Int64(tail)
+            let path = String(bytes: pathData.prefix { $0 != 0 }, encoding: .utf8) ?? ""
+            if path.hasSuffix("project.binary") { configOffset = u64(entry, 0) }
+            if gdcOffset == nil, path.hasSuffix(".gdc"), tail == 32 || u32(entry, 32) & 1 == 0 {
+                gdcOffset = u64(entry, 0)
+            }
+        }
+        guard let gdcOffset, let configOffset else { return nil }
+        for origin in [0, packStart, fileBase, packStart + fileBase] {
+            let (cfg, ov1) = origin.addingReportingOverflow(configOffset)
+            let (at, ov2) = origin.addingReportingOverflow(gdcOffset)
+            if !ov1, !ov2, try read(cfg, 4)?.elementsEqual("ECFG".utf8) == true,
+               let hdr = try read(at, 8), hdr.prefix(4).elementsEqual("GDSC".utf8) {
+                return u32(hdr, 4)
+            }
+        }
+        return nil
     }
 }

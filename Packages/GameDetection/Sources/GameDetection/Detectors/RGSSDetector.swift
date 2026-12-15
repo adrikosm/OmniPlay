@@ -55,7 +55,7 @@ public struct RGSSDetector: Detector {
         guard let generation else { return r }
 
         var ruby: RubyLine = generation == .rgss3 ? .ruby19 : .ruby18
-        if let dll = ctx.glob("*ruby3*.dll", limit: 1).first ?? ctx.glob("*msvcrt-ruby*.dll", limit: 1).first {
+        if let dll = ctx.glob("*ruby3*.dll", limit: 1).first ?? ctx.glob("*msvcrt-ruby3*.dll", limit: 1).first {
             ruby = .ruby31
             r.add(
                 id,

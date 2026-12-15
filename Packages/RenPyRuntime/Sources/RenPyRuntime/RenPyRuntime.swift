@@ -89,14 +89,18 @@
             let original = configuration.originalRoot
             let saves = configuration.saveDirectory
             try configuration.ensureSessionDirectories()
-            // Writable space the engine needs outside the sealed game tree: the host script and its .rpyc, the
-            // caches Ren'Py builds (bytecode, shaders), and the frame shown while paused.
-            let work = configuration.cacheDirectory.appending(path: "renpy", directoryHint: .isDirectory)
+            // Writable space the engine needs outside the sealed game tree: versioned per engine so switching
+            // 7.8.7 / 8.3.7 / 8.5.3 never unpickles incompatible bytecode or host scripts.
+            let work = configuration.cacheDirectory.appending(path: "renpy-\(engine.rawValue)", directoryHint: .isDirectory)
             let cache = work.appending(path: "cache", directoryHint: .isDirectory)
+            let hostDir = work.appending(path: "host", directoryHint: .isDirectory)
             try fm.createDirectory(at: cache, withIntermediateDirectories: true)
+            try fm.createDirectory(at: hostDir, withIntermediateDirectories: true)
+            try? fm.removeItem(at: hostDir.appending(path: "omniplay_host.rpyc"))
             let snapshot = work.appending(path: "pause.png")
             try? fm.removeItem(at: snapshot)
             self.snapshot = snapshot
+            _ = Self.answerStatusBarOrientation
 
             // Mods and generated media mirror the game's root; their game/ folders go in front of the original.
             let overlays = configuration.layers
@@ -111,7 +115,7 @@
                 savedir: saves.path(percentEncoded: false),
                 logdir: configuration.logDirectory.path(percentEncoded: false),
                 log: log,
-                hostdir: work.appending(path: "host", directoryHint: .isDirectory).path(percentEncoded: false),
+                hostdir: hostDir.path(percentEncoded: false),
                 cachedir: cache.path(percentEncoded: false),
                 snapshot: snapshot.path(percentEncoded: false),
                 overlays: overlays.map { $0.path(percentEncoded: false) },
@@ -145,6 +149,8 @@
                 "OMNIPLAY_RENPY_LOG": log,
                 "RENPY_SEARCHPATH": nil,
                 "RENPY_PLATFORM": "ios-arm64",
+                "SDL_IOS_HIDE_HOME_INDICATOR": "2",
+                "RENPY_VARIANT": configuration.profile.overrides["renpy.variant"],
             ]
             arguments = [original.path(percentEncoded: false)]
             OPLog.log(
@@ -222,6 +228,13 @@
             observers = EngineAppEvents.observe { [weak self] event in
                 guard let library = self?.library, library.phase == .running, library.status != .parked else { return }
                 library.appEvent(event)
+                guard event == 1 else { return }
+                // iOS stops the process soon after the app leaves the screen; a save being written gets to finish first.
+                let task = UIApplication.shared.beginBackgroundTask(withName: "omniplay.autosave")
+                Task {
+                    try? await Task.sleep(for: .seconds(5))
+                    UIApplication.shared.endBackgroundTask(task)
+                }
             }
         }
 
@@ -233,12 +246,16 @@
             }
             window.makeKeyAndVisible()
             engineWindow = window
-            _ = Self.answerStatusBarOrientation
-            // Attaching a window does not rotate the scene by itself; ask for the orientations SDL now reports.
             window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
-            let orientations: UIInterfaceOrientationMask = host.orientationPreference == .portrait ? .portrait : .landscape
-            window.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: orientations))
             host.adoptEngineWindow(window)
+            // Re-fit after scene geometry rotation settles so SDL receives the final safe-area bounds.
+            if let hostVC = host as? RuntimeHostViewController {
+                Task { @MainActor [weak hostVC, weak window] in
+                    try? await Task.sleep(for: .milliseconds(350))
+                    guard let hostVC, let window, hostVC.engineWindow === window else { return }
+                    hostVC.fit(window)
+                }
+            }
         }
 
         /// SDL sizes its view from `UIApplication.statusBarOrientation`, which a scene-based app gets as `.unknown`.
@@ -286,7 +303,8 @@
             library?.appEvent(4)
         }
 
-        /// Asks Ren'Py to quit the game at its next tick and waits for the engine to park, ready for another game.
+        /// Asks Ren'Py to quit the game at its next tick, which saves the player's progress first (`leave` in
+        /// omniplay_host.py), and waits for the engine to park, ready for another game.
         /// Python ending instead spends the engine; still running after eight seconds means hung, and Python
         /// cannot be stopped from outside, so the app needs a restart.
         public func stop(reason: RuntimeStopReason) async -> TeardownVerdict {
