@@ -21,6 +21,10 @@ struct VariablesView: View {
     var cheatsFor: GameID?
     /// The running game, for the link to its saved web storage; none where that link makes no sense.
     var storageFor: GameRecord?
+    var rememberedOnly = false
+    @Environment(\.dismiss) private var dismiss
+    @State private var showRemembered = false
+    @State private var capturing = false
     @Environment(AppModel.self) private var model
     @State private var saved: [AppModel.CustomCheat] = []
     @State private var category: StateCategory?
@@ -36,7 +40,7 @@ struct VariablesView: View {
     @State private var problem: String?
     @State private var rowErrors: [StateTarget: String] = [:]
     @State private var opened: StateTarget?
-    @State private var find = FindMode.changed
+    @State private var find = FindMode.all
     @State private var equals = ""
     @AppStorage("omniplay.variables.columns") private var columns = 1
     @Environment(\.scenePhase) private var scenePhase
@@ -63,35 +67,11 @@ struct VariablesView: View {
         }
     }
 
-    /// How a remembered value must have moved to stay in the list.
-    enum FindMode: String, CaseIterable {
-        case changed, up, down, equals
-
-        var title: String {
-            switch self {
-            case .changed: "Changed"
-            case .up: "Went up"
-            case .down: "Went down"
-            case .equals: "Equals…"
-            }
-        }
-
-        func keeps(_ now: StateValue, was: StateValue, equals: Double?) -> Bool {
-            switch self {
-            case .changed: return now != was
-            case .up, .down:
-                guard let a = now.number, let b = was.number else { return false }
-                return self == .up ? a > b : a < b
-            case .equals: return equals != nil && now.number == equals
-            }
-        }
+    private var twoColumns: Bool { wide && columns == 2 }
+    private var remembered: [StateTarget: StateValue]? {
+        rememberedOnly ? category.flatMap { tools.remembered[$0] } : nil
     }
 
-    /// Up to this many values are remembered from one category.
-    static let rememberLimit = 5000
-
-    private var twoColumns: Bool { wide && columns == 2 }
-    private var remembered: [StateTarget: StateValue]? { category.flatMap { tools.remembered[$0] } }
     /// Find by change is for a running game, not a save on the table.
     private var canRemember: Bool { tools.capabilities.contains(.live) && !editingSave }
 
@@ -100,7 +80,15 @@ struct VariablesView: View {
             VStack(alignment: .leading, spacing: Theme.s4) {
                 controls.rise(0).id("top")
                 if let remembered {
-                    findBar(remembered.count).rise(0)
+                    RememberedFilter(find: $find, equals: $equals, matches: total ?? entries.count, count: remembered.count) {
+                        if let category {
+                            tools.forget(category)
+                        }
+                    }
+                    .rise(0)
+                }
+                if canRemember, !rememberedOnly {
+                    RememberedValuesLink(tools: tools, game: cheatsFor)
                 }
                 if !saved.isEmpty {
                     savedCheats.rise(0)
@@ -109,7 +97,7 @@ struct VariablesView: View {
                     banner(problem)
                 }
                 if entries.isEmpty, !loading, problem == nil {
-                    Text(query.isEmpty ? "Nothing here in this game." : "No \(scope == .value ? "value" : "match") for “\(query)”.")
+                    Text(emptyMessage)
                         .font(.subheadline).foregroundStyle(Theme.textSecondary).padding(.vertical, Theme.s4)
                 }
                 ValueColumns(entries: entries, wide: twoColumns) { entry in
@@ -118,6 +106,7 @@ struct VariablesView: View {
                         live: tools.watched[entry.target] ?? tools.frozen[entry.target],
                         tools: tools,
                         showsWas: editingSave,
+                        rememberedValue: remembered?[entry.target],
                         error: rowErrors[entry.target],
                         fullNames: !twoColumns,
                         apply: { operation in await refresh(tools.apply(operation, to: entry.target)) },
@@ -153,14 +142,17 @@ struct VariablesView: View {
         .canvas()
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(isPresented: $showRemembered) {
+            RememberedValuesView(tools: tools, game: cheatsFor)
+        }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if canRemember {
-                    Button(remembered == nil ? "Remember values" : "Remember again") { Task { await remember() } }
+                    Button(rememberedOnly ? "Remember again" : "Remember values") { Task { await remember() } }
                         .font(.subheadline.weight(.semibold))
                         .tint(Theme.textPrimary)
-                        .disabled(loading || category == nil)
-                        .accessibilityHint(remembered == nil
+                        .disabled(loading || capturing || category == nil || entries.isEmpty)
+                        .accessibilityHint(!rememberedOnly
                             ? "Keeps every value in this list, so you can find the ones that change."
                             : "Keeps only the values listed now, to narrow the search.")
                 }
@@ -207,14 +199,30 @@ struct VariablesView: View {
         }
         .onAppear {
             if category == nil {
-                category = categories.first
+                if rememberedOnly, let last = tools.lastRemembered, categories.contains(last) {
+                    category = last
+                } else {
+                    category = categories.first
+                }
             }
-            if let cheatsFor {
+            if let cheatsFor, !rememberedOnly {
                 saved = model.customCheats(for: cheatsFor)
             }
         }
+        .onChange(of: categories) { _, available in
+            guard rememberedOnly, let category, !available.contains(category) else { return }
+            if available.isEmpty {
+                dismiss()
+            } else {
+                self.category = available.first
+                resetFilters()
+            }
+        }
+        .onChange(of: tools.snapshotRevision) { if rememberedOnly { page = page.first } }
+        .onChange(of: find) { page = page.first }
+        .onChange(of: equals) { page = page.first }
         .overlay {
-            if loading, entries.isEmpty {
+            if capturing || (loading && entries.isEmpty) {
                 ProgressView()
             }
         }
@@ -238,70 +246,84 @@ struct VariablesView: View {
         let query: String
         let scope: SearchScope
         let page: StatePage
-        /// Find by change: how many are remembered (nil when none), the mode and the number for Equals.
-        var remembered: Int?
-        var find = FindMode.changed
-        var equals = ""
+        let revision: Int
+        let find: FindMode
+        let equals: String
     }
 
     private var taskKey: TaskKey {
-        TaskKey(category: category, query: query, scope: scope, page: page, remembered: remembered?.count, find: find, equals: equals)
+        TaskKey(category: category, query: query, scope: scope, page: page, revision: tools.snapshotRevision, find: find, equals: equals)
     }
 
-    /// Changed · Went up · Went down · Equals…, the number for Equals, and how many of the remembered values match.
-    private func findBar(_ count: Int) -> some View {
-        VStack(alignment: .leading, spacing: Theme.s2) {
-            ScrollView(.horizontal) {
-                GlassSegmentBar(items: FindMode.allCases.map { ($0, $0.title) }, selection: $find).fixedSize()
-            }
-            .scrollIndicators(.hidden)
-            .scrollClipDisabled()
-            .accessibilityLabel("Show values that")
-            if find == .equals {
-                TextField("Number", text: $equals)
-                    .keyboardType(.numbersAndPunctuation)
-                    .font(Theme.value)
-                    .foregroundStyle(Theme.textPrimary)
-                    .padding(.horizontal, Theme.s3)
-                    .frame(maxWidth: 220, minHeight: 44)
-                    .glass(radius: Theme.fieldRadius)
-                    .accessibilityLabel("Equals this number")
-                    .transition(.opacity)
-            }
-            HStack(spacing: Theme.s3) {
-                Text("\((total ?? entries.count).formatted()) of \(count.formatted()) match")
-                    .font(.footnote.monospacedDigit()).foregroundStyle(Theme.textSecondary)
-                    .contentTransition(.numericText())
-                Spacer(minLength: Theme.s2)
-                Button("Forget values") {
-                    if let category {
-                        tools.remembered[category] = nil
-                    }
-                }
-                .buttonStyle(.link)
-                .font(.footnote)
-            }
+    private var emptyMessage: String {
+        if !query.isEmpty {
+            return "No \(scope == .value ? "value" : "match") for “\(query)”."
         }
-        .animation(Theme.snap, value: find)
+        if !rememberedOnly {
+            return "Nothing here in this game."
+        }
+        if find == .all {
+            return "These values aren’t available right now."
+        }
+        if find == .equals {
+            return equals.isEmpty ? "Enter a number to compare." : "No values equal this number."
+        }
+        return "No matching changes yet. Resume the game, then check here again."
     }
 
-    /// The first time, every value in the category (up to `rememberLimit`); after that, only the ones listed now, so
-    /// each round narrows the last.
+    private func resetFilters() {
+        find = .all
+        query = ""
+        equals = ""
+        page = page.first
+    }
+
+    /// Remember the whole category or the current search. A comparison starts with a fresh query so a
+    /// value found by its old number stays visible after it changes.
     private func remember() async {
-        guard let category else { return }
+        guard let category, !capturing else { return }
+        let asked = taskKey
+        capturing = true
+        defer { capturing = false }
         do {
-            let values = if let remembered {
-                try await stillMatching(category, remembered)
+            let values: [StateEntry]
+            if let remembered {
+                values = try await stillMatching(category, remembered)
+            } else if !query.isEmpty, tools.capabilities.contains(.nested) {
+                values = try await nestedMatches(category)
             } else {
-                try await readAll(category, limit: Self.rememberLimit)
+                let limit = query.isEmpty ? MutationEngine.rememberLimit + 1 : Int.max
+                let all = try await tools.readAll(category, limit: limit)
+                values = StateSearch.filterAndRank(all, query: query, names: scope != .value, values: scope != .name)
             }
-            tools.remembered[category] = Dictionary(values.map { ($0.target, $0.value) }) { first, _ in first }
+            guard asked == taskKey, !Task.isCancelled else { return }
+            guard !values.isEmpty else {
+                problem = "No matching values to remember."
+                return
+            }
+            guard tools.remember(values, in: category, replacing: rememberedOnly || query.isEmpty) else {
+                problem = "You can remember up to \(MutationEngine.rememberLimit.formatted()) values per category. Narrow your search."
+                return
+            }
             problem = nil
+            if rememberedOnly {
+                resetFilters()
+            } else {
+                showRemembered = true
+            }
         } catch StateBridgeError.notInGame {
             problem = Self.notInGame
         } catch {
+            guard asked == taskKey else { return }
             problem = "The values could not be read: \(error)"
         }
+    }
+
+    private func nestedMatches(_ category: StateCategory) async throws -> [StateEntry] {
+        try await tools.inspector.inspect(.search(
+            category: category, query: query.trimmingCharacters(in: .whitespaces),
+            names: scope != .value, values: scope != .name, page: StatePage(size: 200)
+        )).entries
     }
 
     private struct WatchKey: Equatable {
@@ -338,7 +360,9 @@ struct VariablesView: View {
                         changeCount
                     }
                 }
-                bar
+                if categories.count > 1 {
+                    bar
+                }
             }
         } else {
             VStack(alignment: .leading, spacing: Theme.s3) {
@@ -346,7 +370,9 @@ struct VariablesView: View {
                 if editingSave {
                     changeCount
                 }
-                bar
+                if categories.count > 1 {
+                    bar
+                }
             }
         }
     }
@@ -445,11 +471,9 @@ struct VariablesView: View {
                 let q = query.trimmingCharacters(in: .whitespaces)
                 // Fetch up to 200 deep matches and group nested hits under their top-level containers so searching
                 // "money" puts `player` / `player.bank` at the top and opens directly to `money`.
-                let raw = try await tools.inspector.inspect(.search(
-                    category: category, query: q, names: scope != .value, values: scope != .name, page: StatePage(size: 200)
-                ))
+                let hits = try await nestedMatches(category)
                 let grouped = StateSearch.groupNestedResults(
-                    hits: raw.entries,
+                    hits: hits,
                     query: q,
                     names: scope != .value,
                     values: scope != .name
@@ -464,7 +488,7 @@ struct VariablesView: View {
                 let all: [StateEntry] = if let cached = everything, cached.category == category {
                     cached.entries
                 } else {
-                    try await readAll(category)
+                    try await tools.readAll(category)
                 }
                 guard current else { return }
                 everything = (category, all)
@@ -503,27 +527,20 @@ struct VariablesView: View {
     /// Every value of the category that moved the way Find asks since it was remembered, read fresh from the game, not
     /// just the page on screen.
     private func stillMatching(_ category: StateCategory, _ remembered: [StateTarget: StateValue]) async throws -> [StateEntry] {
-        let all = try await readAll(category, limit: Self.rememberLimit)
+        let all = try await tools.currentValues(in: category, for: remembered)
         let number = Double(equals.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ""))
-        let moved = all.filter { entry in
+        var moved = all.filter { entry in
             remembered[entry.target].map { find.keeps(entry.value, was: $0, equals: number) } == true
+        }
+        if find == .all {
+            // Stable ordering within each group keeps changed values easy to reach even on a large list.
+            moved.sort { ($0.value != remembered[$0.target]) && ($1.value == remembered[$1.target]) }
         }
         return StateSearch.filterAndRank(moved, query: query, names: scope != .value, values: scope != .name)
     }
 
     /// Shown while the bridge answers `notInGame`: the title screen, or a game still loading.
     static let notInGame = "Start a new game or load a save first. Changes on the title screen are lost when the game starts."
-
-    private func readAll(_ category: StateCategory, limit: Int = .max) async throws -> [StateEntry] {
-        var all: [StateEntry] = []
-        var next = StatePage(size: 1000)
-        while true {
-            let result = try await tools.list(category, query: nil, page: next)
-            all += result.entries
-            guard result.hasMore, all.count < limit, !Task.isCancelled else { return Array(all.prefix(limit)) }
-            next = next.next
-        }
-    }
 
     /// Delegates to `StateSearch.filterAndRank` so recursive container & value search matches everywhere.
     static func matches(_ entry: StateEntry, query: String, scope: SearchScope) -> Bool {
@@ -541,17 +558,6 @@ struct VariablesView: View {
         }
         if let i = everything?.entries.firstIndex(where: { $0.target == result.target }) {
             everything?.entries[i].value = result.effectiveValue
-        }
-    }
-}
-
-private extension StateValue {
-    /// A number's value, for Went up, Went down and Equals.
-    var number: Double? {
-        switch self {
-        case let .int(n): Double(n)
-        case let .double(d): d
-        default: nil
         }
     }
 }

@@ -133,6 +133,7 @@ struct VariableRow: View {
     let tools: MutationEngine
     /// Changed values say what they were ("was 32"), for the save editor.
     var showsWas = false
+    var rememberedValue: StateValue?
     let error: String?
     /// Long names wrap onto a second and third line instead of being cut in the middle (one-column lists).
     var fullNames = true
@@ -248,6 +249,9 @@ struct VariableRow: View {
                     }
                 }
             }
+            if let rememberedValue {
+                ValueComparison(before: rememberedValue, now: value)
+            }
             if let message = invalid ?? error {
                 Text(message).font(.footnote).foregroundStyle(Theme.danger)
             }
@@ -266,7 +270,13 @@ struct VariableRow: View {
     }
 
     /// Frozen beats watching; the RPG Maker number and "kept on disk" fill in when nothing is going on.
+    private var isRemembered: Bool { tools.remembered[entry.category]?[entry.target] != nil }
+
     @ViewBuilder private var status: some View {
+        if rememberedValue == nil, isRemembered {
+            Image(systemName: "bookmark.fill").font(.footnote).foregroundStyle(Theme.textSecondary)
+                .accessibilityLabel("Remembered")
+        }
         let was = showsWas ? initial.map { "was \($0.shortText)" } : nil
         let label = was ??
             (frozen ? "Frozen" : watched ? "Watching" : entry.persistent ? "Kept on disk" : entry.target.number.map { "#\($0)" })
@@ -403,6 +413,19 @@ struct VariableRow: View {
 
     @ViewBuilder private var menuItems: some View {
         if tools.capabilities.contains(.live) {
+            if isRemembered {
+                Button("Forget value", systemImage: "bookmark.slash") {
+                    tools.forget(entry.category, target: entry.target)
+                }
+            } else {
+                Button("Remember value", systemImage: "bookmark") {
+                    var current = entry
+                    current.value = value
+                    if !tools.remember([current], in: entry.category) {
+                        invalid = "Forget a value first. This list holds up to \(MutationEngine.rememberLimit.formatted())."
+                    }
+                }
+            }
             Button(watched ? "Stop watching" : "Watch", systemImage: watched ? "eye.slash" : "eye") {
                 if watched {
                     tools.unwatch(entry.target)

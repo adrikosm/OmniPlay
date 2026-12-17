@@ -43,6 +43,9 @@ struct GameToolsView: View {
                     }
                 }
                 .rise(0)
+                if running, let tools = model.tools {
+                    RememberedValuesLink(tools: tools, game: game.id)
+                }
                 // Live changes, then the game's files, then how it runs; landscape sets them side by side.
                 if wide {
                     HStack(alignment: .top, spacing: Theme.s4) {

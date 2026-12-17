@@ -154,6 +154,7 @@ struct CheatsView: View {
 
     func lists(_ groups: [(CheatHeader.Group, [CheatHeader])]) -> some View {
         VStack(alignment: .leading, spacing: Theme.s4) {
+            RememberedValuesLink(tools: tools, game: game.id)
             ForEach(Array(groups.enumerated()), id: \.element.0) { index, pair in
                 GlassSection(pair.0.title) {
                     ForEach(pair.1) { row($0) }

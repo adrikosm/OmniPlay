@@ -44,7 +44,10 @@ public final class MutationEngine {
     /// Watched targets and their latest values; the visible UI owns refreshes, so hidden tools do no polling.
     public private(set) var watched: [StateTarget: StateValue] = [:]
     /// Find by change: the values the player remembered, per list category. Live only, like `frozen`.
-    public var remembered: [StateCategory: [StateTarget: StateValue]] = [:]
+    public private(set) var remembered: [StateCategory: [StateTarget: StateValue]] = [:]
+    public private(set) var lastRemembered: StateCategory?
+    public private(set) var snapshotRevision = 0
+    public static let rememberLimit = 5000
 
     @ObservationIgnored public let inspector: any StateInspecting
     @ObservationIgnored private let backup: BackupHook?
@@ -162,6 +165,8 @@ public final class MutationEngine {
         watched = [:]
         frozen = [:]
         remembered = [:]
+        lastRemembered = nil
+        snapshotRevision += 1
     }
 
     public func refreshWatches() async {
@@ -317,7 +322,7 @@ public final class MutationEngine {
 }
 
 extension StateValue {
-    var number: Double? {
+    public var number: Double? {
         switch self {
         case let .int(i): Double(i)
         case let .double(d): d
@@ -336,5 +341,32 @@ extension StateValue {
         case .unsupported: "an unsupported value"
         case .null: "nothing"
         }
+    }
+}
+
+public extension MutationEngine {
+    /// Adding individual values preserves earlier comparisons. "Remember again" replaces the category with the matches.
+    @discardableResult
+    func remember(_ entries: [StateEntry], in category: StateCategory, replacing: Bool = false) -> Bool {
+        guard !entries.isEmpty else { return false }
+        var values = replacing ? [:] : remembered[category] ?? [:]
+        for entry in entries {
+            values[entry.target] = entry.value
+        }
+        guard values.count <= Self.rememberLimit else { return false }
+        remembered[category] = values
+        lastRemembered = category
+        snapshotRevision += 1
+        return true
+    }
+
+    func forget(_ category: StateCategory, target: StateTarget? = nil) {
+        if let target {
+            remembered[category]?[target] = nil
+        }
+        if target == nil || remembered[category]?.isEmpty == true {
+            remembered[category] = nil
+        }
+        snapshotRevision += 1
     }
 }
