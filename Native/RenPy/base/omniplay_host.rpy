@@ -10,6 +10,7 @@ init 999 python hide:
 
     # Safeguards Ren'Py eval() and 'with' statements against non-string arguments (e.g. None or pre-evaluated objects)
     omniplay_host.patch_renpy_eval()
+    omniplay_host.install_texture_cleanup()
 
     # Two attributes of one layered-image group in a single show statement: the later one wins, no error screen.
     omniplay_host.tolerate_attribute_conflicts(store.layeredimage)

@@ -1190,6 +1190,38 @@ class NoAppStore(object):
         pass
 
 
+def install_texture_cleanup():
+    """The 7.8.7 iOS build omits GLTexture.__del__ on Python 2. Eviction then drops the Python object but
+    leaves its GPU texture allocated. Restore the finalizer on Ren'Py's Python subclass, once per engine."""
+    if not PY2:
+        return
+    from renpy.gl2.gl2texture import Texture, TextureLoader
+
+    if hasattr(Texture, "__del__"):
+        return
+
+    def release(texture):
+        if not texture.loaded:
+            return
+        # A texture can outlive a renderer. Use its own loader, never the current game's GL context.
+        loader = next((obj for obj in gc.get_referents(texture) if isinstance(obj, TextureLoader)), None)
+        if loader is None:
+            return
+        # The pinned Cython loader exposes its private fields through the generated pickle state.
+        # Match gl2texture.pyx: queue deletion for cleanup() on the rendering thread and debit the cache.
+        state = loader.__reduce__()[2]
+        if len(state) != 9 or not isinstance(state[0], set) or not isinstance(state[2], list):
+            return
+        allocated, pending, total = state[0], state[2], state[-1]
+        if texture.number not in allocated:
+            return
+        pending.append(texture.number)
+        size = int(texture.width * texture.height * 4 * (1.34 if texture.has_mipmaps() else 1))
+        loader.__setstate__(state[:-1] + (total - size,))
+
+    Texture.__del__ = release
+
+
 def patch_renpy_eval():
     """
     Safeguards Ren'Py expression evaluation and AST 'with' statements against non-string arguments.
